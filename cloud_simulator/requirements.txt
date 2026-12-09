@@ -1,0 +1,11 @@
+# 移动售卖车云端模拟器依赖（协议 v1.3，Python 3.10+）
+
+# MQTT 客户端 - 必须 MQTT v5（协议 v1.3 明确要求）
+paho-mqtt>=2.1.0
+
+# Web UI（仅 --web 模式需要，可选）
+flask>=3.0.0
+flask-cors>=4.0.0
+
+# 日志美化（可选，未安装时自动回退标准库 logging）
+loguru>=0.7.0
