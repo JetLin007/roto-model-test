@@ -26,7 +26,7 @@ try:
     )
     logger = _loguru_logger
     _HAS_LOGURU = True
-except ImportError:  # pragma: no cover - 无 loguru 时的回退
+except ImportError:  # 无 loguru 时回退到标准库 logging
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)-7s | %(name)s - %(message)s",
@@ -34,6 +34,9 @@ except ImportError:  # pragma: no cover - 无 loguru 时的回退
     )
     logger = logging.getLogger("cloud_sim")
     _HAS_LOGURU = False
+    # 兼容 loguru 风格的 logger.success(...)，标准库无此方法，映射到 INFO
+    if not hasattr(logger, "success"):
+        logger.success = logger.info  # type: ignore[attr-defined]
 
 
 def get_logger(name: str = "cloud_sim"):

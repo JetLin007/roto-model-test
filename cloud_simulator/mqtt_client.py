@@ -40,6 +40,7 @@ class MqttClient:
         use_tls: bool = False,
         keepalive: int = 60,
         topic_prefix: Optional[str] = None,
+        ota_prefix: Optional[str] = None,
     ):
         self.broker = broker
         self.port = port
@@ -54,6 +55,13 @@ class MqttClient:
             self.topic_prefix = ""
         else:
             self.topic_prefix = topic_prefix if topic_prefix.endswith("/") else topic_prefix + "/"
+
+        # OTA 主题独立前缀：兼容车端 RK bridge "cmd/* 用裸主题、ota/* 仍带 cart/{cart_id}/ 前缀"
+        # 的半迁移配置。None → 自动：裸主题模式下 ota/* 用 cart/{cart_id}/，非裸模式下与全局一致。
+        if ota_prefix is None:
+            self.ota_prefix = f"cart/{cart_id}/" if self.topic_prefix == "" else self.topic_prefix
+        else:
+            self.ota_prefix = ota_prefix if (ota_prefix == "" or ota_prefix.endswith("/")) else ota_prefix + "/"
 
         self._client = mqtt.Client(
             client_id=f"cloud_sim_{cart_id}_{uuid.uuid4().hex[:8]}",
@@ -121,7 +129,7 @@ class MqttClient:
         """
         suffix = self._normalize_suffix(topic_suffix)
         self._handlers[suffix] = handler
-        full_topic = f"{self.topic_prefix}{suffix}"
+        full_topic = f"{self._prefix_for(suffix)}{suffix}"
         qos = TOPIC_QOS.get(suffix, 1)
         if self._connected.is_set():
             self._client.subscribe(full_topic, qos=qos)
@@ -132,7 +140,7 @@ class MqttClient:
     def publish(self, topic_suffix: str, payload: dict, qos: Optional[int] = None) -> None:
         """发布 JSON 消息（Retain 强制 False）."""
         suffix = self._normalize_suffix(topic_suffix)
-        full_topic = f"{self.topic_prefix}{suffix}"
+        full_topic = f"{self._prefix_for(suffix)}{suffix}"
         qos = qos if qos is not None else TOPIC_QOS.get(suffix, 1)
         self._client.publish(
             full_topic,
@@ -157,7 +165,7 @@ class MqttClient:
             self._pending_subs.clear()
             # 再订阅已注册 handler 的主题
             for suffix in self._handlers:
-                full = f"{self.topic_prefix}{suffix}"
+                full = f"{self._prefix_for(suffix)}{suffix}"
                 qos = TOPIC_QOS.get(suffix, 1)
                 client.subscribe(full, qos=qos)
             logger.success("MQTT CONNECTED")
@@ -170,11 +178,12 @@ class MqttClient:
 
     def _on_message(self, client, userdata, msg):
         full = msg.topic
-        # 按配置的前缀剥离（前缀可能为空）
-        if self.topic_prefix and full.startswith(self.topic_prefix):
-            suffix = full[len(self.topic_prefix):]
-        else:
-            suffix = full
+        # 按配置的前缀剥离（ota 独立前缀优先于全局；前缀可能为空）
+        suffix = full
+        for pfx in self._all_prefixes():
+            if full.startswith(pfx):
+                suffix = full[len(pfx):]
+                break
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -199,10 +208,26 @@ class MqttClient:
     # 工具
     # ------------------------------------------------------------------
 
+    def _prefix_for(self, suffix: str) -> str:
+        """集中前缀解析：ota/* 走独立前缀，其余走全局前缀（单一事实来源）."""
+        if suffix.startswith("ota/"):
+            return self.ota_prefix
+        return self.topic_prefix
+
+    def _all_prefixes(self) -> list[str]:
+        """所有可能的前缀（ota 独立前缀优先于全局），用于剥离入站主题."""
+        prefixes: list[str] = []
+        if self.ota_prefix and self.ota_prefix != self.topic_prefix:
+            prefixes.append(self.ota_prefix)
+        if self.topic_prefix:
+            prefixes.append(self.topic_prefix)
+        return prefixes
+
     def _normalize_suffix(self, topic: str) -> str:
-        # 优先剥离已配置的前缀
-        if self.topic_prefix and topic.startswith(self.topic_prefix):
-            return topic[len(self.topic_prefix):]
+        # 优先剥离已配置的前缀（ota 独立前缀优先）
+        for pfx in self._all_prefixes():
+            if topic.startswith(pfx):
+                return topic[len(pfx):]
         # 兼容旧的完整主题写法 cart/{cart_id}/xxx
         if topic.startswith("cart/"):
             parts = topic.split("/", 2)

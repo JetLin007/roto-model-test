@@ -18,6 +18,7 @@ from collections import deque
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Optional
 
+from . import ota_packages
 from .logger import logger
 from .mqtt_client import MqttClient
 from . import messages as msg
@@ -64,12 +65,16 @@ class CloudSimulator:
         password: Optional[str] = None,
         use_tls: bool = False,
         topic_prefix: Optional[str] = None,
+        ota_prefix: Optional[str] = None,
+        ota_http: bool = True,
+        ota_http_port: int = 8000,
+        ota_http_url: Optional[str] = None,
     ):
         self.cart_id = cart_id
         self.client = MqttClient(
             broker=broker, port=port, cart_id=cart_id,
             username=username, password=password, use_tls=use_tls,
-            topic_prefix=topic_prefix,
+            topic_prefix=topic_prefix, ota_prefix=ota_prefix,
         )
 
         # 内部状态
@@ -97,6 +102,14 @@ class CloudSimulator:
         self._last_config_ack: Optional[dict] = None
         self._last_ota_ack: Optional[dict] = None
 
+        # OTA：HTTP 文件服务器（为车端提供 tar.gz 下载）+ 真实 manifest 下发
+        self._ota_http = ota_http
+        self._ota_http_port = ota_http_port
+        self._ota_http_url = ota_http_url          # 显式覆盖 base_url；None 则自动检测本机 IP
+        self._http_server = None
+        self._ota_base_url: Optional[str] = None   # start() 时计算
+        self._last_ota_status: Optional[dict] = None  # 车端 ota/status 上行
+
         # 事件回调（供 Web UI / 测试脚本扩展）
         self.on_state_report: Optional[Callable[[dict], None]] = None
         self.on_task_event: Optional[Callable[[dict], None]] = None
@@ -107,7 +120,7 @@ class CloudSimulator:
     # ------------------------------------------------------------------
 
     def start(self) -> None:
-        """启动：连接并订阅全部上行主题."""
+        """启动：连接并订阅全部上行主题 + 启动 OTA HTTP 文件服务器."""
         self.client.on(Topics.CMD_ACK,        self._on_ack)
         self.client.on(Topics.TASK_EVENT,     self._on_task_event)
         self.client.on(Topics.STATE_REPORT,   self._on_state_report)
@@ -116,8 +129,45 @@ class CloudSimulator:
         self.client.on(Topics.ALARM_NOTIFY,   self._on_other)
         self.client.on(Topics.OTA_STATUS,     self._on_other)
         self.client.connect()
+        # OTA：计算 base_url（用户指定 url 或自动检测 IP），按需启动 HTTP 服务器
+        if self._ota_http or self._ota_http_url:
+            self._start_ota_http()
+
+    def _start_ota_http(self) -> None:
+        """启动 HTTP 文件服务器，计算车端可访问的 base_url 并打印."""
+        host_ip = self._ota_http_url
+        if host_ip is None:
+            # 自动检测本机局域网 IP（车端 RK 能访问的地址）
+            detected = ota_packages.detect_local_ip()
+            host_ip = detected
+        # 计算车端可访问的 base_url（支持：纯 IP、http://IP、http://IP:PORT）
+        from urllib.parse import urlparse
+        base = host_ip.rstrip("/")
+        if base.startswith("http://") or base.startswith("https://"):
+            parsed = urlparse(base)
+            host = parsed.hostname or ""
+            port = parsed.port if parsed.port is not None else self._ota_http_port
+            base = f"{parsed.scheme}://{host}:{port}{parsed.path}".rstrip("/")
+        else:
+            base = f"http://{base}:{self._ota_http_port}"
+        self._ota_base_url = base
+        if self._ota_http:
+            try:
+                self._http_server = ota_packages.start_http_server("0.0.0.0", self._ota_http_port)
+                logger.info(f"OTA HTTP 文件服务器已启动: 0.0.0.0:{self._ota_http_port}  base_url={base}")
+            except OSError as e:
+                logger.warning(f"OTA HTTP 服务器启动失败（端口 {self._ota_http_port} 可能被占用）: {e}")
+                self._http_server = None
+        else:
+            logger.info(f"OTA HTTP base_url（使用外部服务器，不启动本地 HTTP）: {base}")
 
     def stop(self) -> None:
+        if self._http_server is not None:
+            try:
+                self._http_server.shutdown()
+            except Exception:
+                pass
+            self._http_server = None
         self.client.disconnect()
 
     # ------------------------------------------------------------------
@@ -316,6 +366,40 @@ class CloudSimulator:
         return payload
 
     # ------------------------------------------------------------------
+    # OTA：基于真实 manifest 的下发（供 Web UI / CLI 使用，能完成真实升级）
+    # ------------------------------------------------------------------
+
+    def list_ota_versions(self) -> list[dict]:
+        """列出 ota-packages 目录下可用的 OTA 版本（供 UI 选择）."""
+        try:
+            vs = ota_packages.list_versions()
+        except Exception:
+            return []
+        for v in vs:
+            if "size_mb" not in v:
+                v["size_mb"] = round(v.get("size_bytes", 0) / 1048576, 2)
+            v.setdefault("package_name", v.get("package", "?"))
+        return vs
+
+    def trigger_app_ota_from_manifest(self, version: str) -> dict:
+        """从 manifest 加载真实 payload 并下发应用层 OTA.
+
+        自动用 HTTP 文件服务器的 base_url 替换 image_url，使车端能下载真实 tar.gz
+        并通过 sha256/signature 校验完成真实升级（等价于 ota_simulator.py publish）。
+        """
+        if not self._ota_base_url:
+            raise RuntimeError(
+                "OTA HTTP base_url 未就绪（HTTP 服务器未启动），请检查 --ota-http-port")
+        payload = ota_packages.build_payload(version, self._ota_base_url)
+        self.client.publish(Topics.OTA_APP_VER, payload)
+        self._log("TX", Topics.OTA_APP_VER, payload)
+        logger.info(
+            f"→ 应用层 OTA(manifest) version={version}  task={payload.get('ota_task_id')}  "
+            f"image_url={payload.get('image_url')}"
+        )
+        return payload
+
+    # ------------------------------------------------------------------
     # 上行：topic handler
     # ------------------------------------------------------------------
 
@@ -450,9 +534,11 @@ class CloudSimulator:
         if topic_suffix == Topics.ALARM_NOTIFY:
             logger.warning(f"← 告警: {payload}")
         elif topic_suffix == Topics.OTA_STATUS:
+            self._last_ota_status = payload
             logger.info(
                 f"← OTA状态: task={payload.get('ota_task_id')} "
-                f"status={payload.get('status')} progress={payload.get('progress')}"
+                f"stage={payload.get('stage')} progress={payload.get('progress')} "
+                f"result={payload.get('result')}"
             )
         elif topic_suffix == Topics.RFID_INVENTORY:
             logger.info(f"← RFID盘点: {len(payload.get('tags', []))} 个标签")
@@ -491,9 +577,21 @@ class CloudSimulator:
     def get_last_ota_ack(self) -> Optional[dict]:
         return self._last_ota_ack
 
+    def get_ota_status(self) -> Optional[dict]:
+        """最近一次车端 ota/status 上行（stage/progress/result）."""
+        return self._last_ota_status
+
+    def get_ota_base_url(self) -> Optional[str]:
+        """OTA HTTP 文件服务器的车端访问 base_url（未启动则 None）."""
+        return self._ota_base_url
+
     def get_topic_prefix(self) -> str:
         """当前生效的 MQTT 主题前缀（便于 UI / 日志展示）."""
         return self.client.topic_prefix
+
+    def get_ota_prefix(self) -> str:
+        """当前生效的 OTA 主题独立前缀（裸主题模式下默认 cart/{cart_id}/）."""
+        return self.client.ota_prefix
 
     # ------------------------------------------------------------------
     # 内部

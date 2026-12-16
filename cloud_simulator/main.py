@@ -22,6 +22,7 @@ import signal
 import sys
 import threading
 import time
+import os
 
 from .logger import logger
 from .cloud_simulator import CloudSimulator
@@ -173,11 +174,15 @@ def run_interactive(sim: CloudSimulator) -> None:
                 )
 
             elif head == "app-ota":
-                sim.trigger_app_ota(
-                    "OTA-APP-001", "v1.3.0",
-                    "https://ota.example.com/app_v1.3.0.tar",
-                    "a1b2c3d4e5f6", "MEUCIQD...",
-                )
+                versions = sim.list_ota_versions()
+                if not versions:
+                    logger.error("ota-packages 目录无可用 manifest")
+                else:
+                    ver = parts[1] if len(parts) > 1 else versions[-1]["version"]
+                    try:
+                        sim.trigger_app_ota_from_manifest(ver)
+                    except Exception as e:
+                        logger.error(f"OTA 下发失败: {e}")
 
             elif head == "chassis-ota":
                 sim.trigger_chassis_ota(
@@ -225,20 +230,61 @@ def main() -> None:
                         default="order", help="--run-once 时选择场景")
     parser.add_argument("--web", action="store_true", help="启动 Web UI（需 flask）")
     parser.add_argument("--web-port", type=int, default=8080)
+    parser.add_argument("--amap-key", default=None,
+                        help="高德地图 JS API Key（也可用环境变量 AMAP_KEY）。未配置时嵌入地图降级为坐标+链接")
+    parser.add_argument("--amap-security-code", default=None,
+                        help="高德地图安全密钥 securityJsCode（也可用环境变量 AMAP_SECURITY_CODE），JS API 2.0 必填")
     parser.add_argument(
         "--topic-prefix", default=None,
-        help="MQTT 主题前缀。不传则默认 cart/{cart_id}/；传空串 \"\" 则用裸主题（对齐 RK bridge 默认）；"
-             "也可传自定义前缀如 cart/cart-0000001/",
+        help="MQTT 主题前缀。不传则默认 cart/{cart_id}/；也可传自定义前缀如 cart/cart-0000001/。"
+             "要使用裸主题请用 --bare-topics（避免空串传参问题）。",
     )
+    parser.add_argument(
+        "--bare-topics", action="store_true",
+        help="使用裸主题（topic_prefix 为空），对齐 RK bridge 端 cmd/* 与 state/report 的默认配置",
+    )
+    parser.add_argument(
+        "--ota-prefix", default=None,
+        help="OTA 主题独立前缀（对齐车端 ota/* 带 cart/{cart_id}/ 前缀的配置）。"
+             "不传则自动：裸主题模式下用 cart/{cart_id}/，非裸模式下与全局一致。",
+    )
+    parser.add_argument(
+        "--no-ota-prefix", action="store_true",
+        help="禁用 OTA 独立前缀（ota/* 与其它主题使用相同全局前缀）",
+    )
+    parser.add_argument("--ota-http-port", type=int, default=8000,
+                        help="OTA HTTP 文件服务器监听端口（车端下载 tar.gz 用），默认 8000")
+    parser.add_argument("--ota-http-url", default=None,
+                        help="OTA HTTP base_url 覆盖（车端可访问的地址，如 http://192.168.0.80:8000）。"
+                             "不传则自动检测本机局域网 IP")
+    parser.add_argument("--no-ota-http", action="store_true",
+                        help="不启动 OTA HTTP 文件服务器（已单独用 ota_simulator.py http 提供时）")
     args = parser.parse_args()
+
+    # --bare-topics 等价于 --topic-prefix ""，但避开 PowerShell 空串引号坑
+    topic_prefix = "" if args.bare_topics else args.topic_prefix
+
+    # ota_prefix：--no-ota-prefix → 显式等于全局（不覆盖）；--ota-prefix → 显式指定；否则自动
+    if args.no_ota_prefix:
+        ota_prefix = topic_prefix
+    elif args.ota_prefix:
+        ota_prefix = args.ota_prefix
+    else:
+        ota_prefix = None
 
     sim = CloudSimulator(
         broker=args.broker, port=args.port, cart_id=args.cart_id,
         username=args.username, password=args.password, use_tls=args.tls,
-        topic_prefix=args.topic_prefix,
+        topic_prefix=topic_prefix, ota_prefix=ota_prefix,
+        ota_http=not args.no_ota_http,
+        ota_http_port=args.ota_http_port,
+        ota_http_url=args.ota_http_url,
     )
-    logger.info(f"生效主题前缀: {sim.get_topic_prefix()!r}")
+    logger.info(f"生效主题前缀: topic={sim.get_topic_prefix()!r}  ota={sim.get_ota_prefix()!r}")
     sim.start()
+    if sim.get_ota_base_url():
+        logger.info(f"OTA HTTP base_url（车端下载 tar.gz 用）: {sim.get_ota_base_url()}")
+        logger.info(f"可用 OTA 版本: {[v['version'] for v in sim.list_ota_versions()]}")
 
     def _sig_handler(signum, frame):
         logger.info("正在退出...")
@@ -256,7 +302,9 @@ def main() -> None:
                 logger.error(f"启动 Web UI 失败（缺少依赖）: {e}")
                 logger.error("请先安装: pip install flask flask-cors")
                 return
-            run_web(sim, args.web_port)
+            amap_key = args.amap_key or os.environ.get("AMAP_KEY")
+            amap_sec = args.amap_security_code or os.environ.get("AMAP_SECURITY_CODE")
+            run_web(sim, args.web_port, amap_key=amap_key, amap_security_code=amap_sec)
         elif args.run_once:
             if args.scenario == "cancel":
                 _scenario_cancel_flow(sim)

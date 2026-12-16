@@ -54,7 +54,9 @@ _PAGE = r"""
     <div style="font-size:12px;">连接: <span id="conn_state" class="warn">连接中…</span></div>
     <div style="font-size:12px;">系统: <span id="sys_state" class="badge">--</span></div>
     <div style="font-size:12px;">电量: <span id="soc">--</span></div>
+    <div style="font-size:12px;">位置: <a id="loc_link" href="#" target="_blank" style="color:#22d3ee;text-decoration:none;">--</a></div>
     <div style="font-size:12px; word-break:break-all;">前缀: <code id="topic_prefix" style="color:#38bdf8">--</code></div>
+    <div style="font-size:12px; word-break:break-all;">OTA前缀: <code id="ota_prefix" style="color:#a78bfa">--</code></div>
     <div style="font-size:12px;">远控: <span id="remote_state" class="badge">--</span></div>
 
     <h2>订单履约</h2>
@@ -70,11 +72,30 @@ _PAGE = r"""
 
     <h2>配置与升级</h2>
     <button onclick="sendCmd('config')">⚙️ 动态配置</button>
-    <button onclick="sendCmd('app-ota')">📲 应用层 OTA</button>
+    <label style="font-size:11px;color:#94a3b8;">应用层 OTA 版本：</label>
+    <select id="ota_version_select" style="width:100%;padding:5px;margin:2px 0 6px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:12px;">
+      <option value="">加载中...</option>
+    </select>
+    <button class="warn" onclick="sendAppOta()">📲 应用层 OTA（真实 manifest）</button>
     <button onclick="sendCmd('chassis-ota')">🛠️ 底盘 OTA</button>
   </nav>
 
   <main>
+    <h2>📍 实时位置</h2>
+    <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;display:flex;gap:14px;align-items:stretch;">
+      <div style="font-size:13px;line-height:1.9;white-space:nowrap;">
+        纬度: <code id="loc_lat" style="color:#22d3ee">--</code><br>
+        经度: <code id="loc_lng" style="color:#22d3ee">--</code><br>
+        <a id="loc_map_link" href="#" target="_blank" style="color:#38bdf8;font-size:12px;">🗺 打开地图 →</a>
+      </div>
+      <div id="amap_container" style="flex:1;width:100%;min-height:200px;border-radius:4px;background:#0f172a;overflow:hidden;"></div>
+    </div>
+
+    <h2>📲 OTA 升级进度</h2>
+    <div id="ota_progress_card" style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.8;">
+      暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>
+    </div>
+
     <h2>📡 实时消息流（最近 200 条）</h2>
     <pre id="msg_log">等待消息…</pre>
 
@@ -102,6 +123,50 @@ const ss = document.getElementById('sys_state');
 const soc = document.getElementById('soc');
 const srEl = document.getElementById('state_report');
 
+// ===== 高德地图（Key 与安全密钥由后端注入，未配置时降级为坐标+链接）=====
+const AMAP_KEY = '__AMAP_KEY__';
+const AMAP_SECURITY_CODE = '__AMAP_SECURITY_CODE__';
+if (AMAP_SECURITY_CODE) { window._AMapSecurityConfig = { securityJsCode: AMAP_SECURITY_CODE }; }
+
+let _amapPromise = null;
+function loadAMap() {
+  // 单例 Loader：已加载直接 resolve；否则动态建 script，onload/onerror 确定性回调
+  if (window.AMap) return Promise.resolve(window.AMap);
+  if (_amapPromise) return _amapPromise;
+  if (!AMAP_KEY) return Promise.reject(new Error('NO_AMAP_KEY'));
+  _amapPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = `https://webapi.amap.com/maps?v=2.0&key=${AMAP_KEY}&plugin=AMap.Scale`;
+    s.onload = () => { window.AMap ? resolve(window.AMap) : reject(new Error('AMAP_LOAD_FAILED')); };
+    s.onerror = () => { _amapPromise = null; reject(new Error('AMAP_SCRIPT_ERROR')); };
+    document.head.appendChild(s);
+  });
+  return _amapPromise;
+}
+
+let _amapMap = null, _amapMarker = null;
+function updateAmapMarker(lat, lng) {
+  loadAMap().then(AMap => {
+    if (!_amapMap) {
+      _amapMap = new AMap.Map('amap_container', { zoom: 17, center: [lng, lat], viewMode: '2D' });
+      _amapMap.addControl(new AMap.Scale());
+      _amapMarker = new AMap.Marker({ position: [lng, lat], map: _amapMap });
+    } else {
+      _amapMap.setCenter([lng, lat], false, 300);   // 平滑移动，不重建地图（避免闪烁）
+      _amapMarker.setPosition([lng, lat]);
+    }
+  }).catch(err => {
+    const c = document.getElementById('amap_container');
+    if (c && !c.dataset.warned) {
+      c.dataset.warned = '1';
+      const reason = err.message === 'NO_AMAP_KEY'
+        ? '未配置高德 Key（启动时加 --amap-key，或设置环境变量 AMAP_KEY）'
+        : '脚本加载失败（检查网络 / Key 域名白名单）';
+      c.innerHTML = `<div style="color:#f59e0b;padding:34px 12px;text-align:center;font-size:13px;line-height:1.9;">⚠️ 高德地图未加载<br><span style="color:#94a3b8;font-size:12px;">${reason}</span></div>`;
+    }
+  });
+}
+
 function append(direction, topic, payload) {
   const color = direction === 'TX' ? '#f97316' : '#22c55e';
   const t = new Date().toLocaleTimeString();
@@ -119,6 +184,16 @@ async function sendCmd(cmd) {
   if (j.topic) append('TX', j.topic, j.payload || {});
 }
 
+async function sendAppOta() {
+  const sel = document.getElementById('ota_version_select');
+  const v = sel.value;
+  if (!v) { alert('请先在下拉框选择 OTA 版本'); return; }
+  const r = await fetch('/api/cmd/app-ota?version=' + encodeURIComponent(v), {method:'POST'});
+  const j = await r.json();
+  if (j.error) { alert('OTA 下发失败: ' + j.error); return; }
+  append('TX', j.topic, j.payload || {});
+}
+
 async function poll() {
   try {
     const r = await fetch('/api/poll');
@@ -131,6 +206,26 @@ async function poll() {
       ss.textContent = j.state_report.system_state || '--';
       soc.textContent = (j.state_report.battery||{}).soc + '%';
       srEl.textContent = JSON.stringify(j.state_report, null, 2);
+
+      // 位置信息渲染（来自 state/report.location）
+      const loc = j.state_report.location || {};
+      const latEl = document.getElementById('loc_lat');
+      const lngEl = document.getElementById('loc_lng');
+      const mapLink = document.getElementById('loc_map_link');
+      const leftLink = document.getElementById('loc_link');
+      if (loc.latitude != null && loc.longitude != null) {
+        const lat = Number(loc.latitude).toFixed(6);
+        const lng = Number(loc.longitude).toFixed(6);
+        latEl.textContent = lat; lngEl.textContent = lng;
+        // 高德 uri 免 Key，国内打开快；嵌入地图由 updateAmapMarker 负责
+        const amapUri = `https://uri.amap.com/marker?position=${lng},${lat}&name=${encodeURIComponent(j.cart_id||'cart')}&src=cloudsim&coordinate=gaode`;
+        mapLink.href = amapUri; leftLink.href = amapUri;
+        leftLink.textContent = `${lat}, ${lng}`;
+        updateAmapMarker(lat, lng);
+      } else {
+        latEl.textContent = '--'; lngEl.textContent = '--';
+        leftLink.textContent = '--'; leftLink.removeAttribute('href');
+      }
     }
     for (const m of j.new_messages || []) append(m.direction, m.topic, m.payload);
 
@@ -141,6 +236,7 @@ async function poll() {
     ).join('');
 
     document.getElementById('topic_prefix').textContent = j.topic_prefix || '(empty)';
+    document.getElementById('ota_prefix').textContent = j.ota_prefix || '(empty)';
     const rs = j.remote_state || {};
     const re = document.getElementById('remote_state');
     re.textContent = rs.active ? `ACTIVE ${rs.session_id||''}` : (rs.last_cmd || '空闲');
@@ -153,6 +249,33 @@ async function poll() {
       return `<tr><td>${d.command||''}</td><td>${d.target||''}/${d.module_id||''}</td>` +
              `<td>${d.session_id||''}</td><td>${ack}</td><td>${err}</td></tr>`;
     }).join('');
+
+    // OTA：填充版本下拉（仅变化时重建，避免闪烁）+ 渲染升级进度
+    const otaSel = document.getElementById('ota_version_select');
+    const otaVersions = j.ota_versions || [];
+    if (otaVersions.length && otaSel.options.length !== otaVersions.length) {
+      const cur = otaSel.value;
+      otaSel.innerHTML = '';
+      for (const v of otaVersions) {
+        const opt = document.createElement('option');
+        opt.value = v.version;
+        opt.textContent = `v${v.version}  (${v.size_mb} MB, ${v.package_name})`;
+        otaSel.appendChild(opt);
+      }
+      if (cur && otaVersions.some(x => x.version === cur)) otaSel.value = cur;
+    }
+    const otaCard = document.getElementById('ota_progress_card');
+    const os = j.ota_status;
+    if (os) {
+      const stage = os.stage || '?';
+      const prog = os.progress != null ? os.progress + '%' : '';
+      const result = os.result ? ` → <span class="${os.result==='success'?'ok':'err'}">${os.result}</span>` : '';
+      const ver = os.target_version ? `v${os.target_version}` : '';
+      const task = os.ota_task_id || '';
+      otaCard.innerHTML = `<b>任务</b> ${task} &nbsp; <b>目标</b> ${ver}<br><b>阶段</b> <span style="color:#38bdf8">${stage}</span> ${prog}${result}`;
+    } else {
+      otaCard.innerHTML = `暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>`;
+    }
   } catch(e) { /* 忽略轮询瞬时错误 */ }
 }
 setInterval(poll, 1000);
@@ -163,10 +286,15 @@ poll();
 """
 
 
-def run_web(sim: CloudSimulator, port: int = 8080) -> None:
-    """启动 Flask 服务器（阻塞）."""
+def run_web(sim: CloudSimulator, port: int = 8080,
+            amap_key: str | None = None, amap_security_code: str | None = None) -> None:
+    """启动 Flask 服务器（阻塞）.
+
+    amap_key / amap_security_code：高德地图 JS API 2.0 密钥，注入到前端模板。
+    未配置时前端自动降级为「经纬度展示 + 高德 uri 链接」，嵌入地图不显示。
+    """
     try:
-        from flask import Flask, jsonify
+        from flask import Flask, jsonify, request
         from flask_cors import CORS
     except ImportError as e:
         raise ImportError("Web UI 需要 flask 和 flask-cors") from e
@@ -191,7 +319,10 @@ def run_web(sim: CloudSimulator, port: int = 8080) -> None:
 
     @app.route("/")
     def index():
-        return _PAGE
+        # 注入高德 Key（未配置则占位符替换为空，前端自动降级为坐标+链接）
+        return (_PAGE
+                .replace('__AMAP_KEY__', amap_key or '')
+                .replace('__AMAP_SECURITY_CODE__', amap_security_code or ''))
 
     @app.get("/api/poll")
     def poll():
@@ -201,6 +332,7 @@ def run_web(sim: CloudSimulator, port: int = 8080) -> None:
         return jsonify({
             "cart_id": sim.cart_id,
             "topic_prefix": sim.get_topic_prefix(),
+            "ota_prefix": sim.get_ota_prefix(),
             "connected": sim.client.is_connected(),
             "state_report": sim.get_state_report(),
             "tasks": sim.list_tasks(),
@@ -208,6 +340,9 @@ def run_web(sim: CloudSimulator, port: int = 8080) -> None:
             "device_log": sim.get_device_log(limit=30),
             "last_config_ack": sim.get_last_config_ack(),
             "last_ota_ack": sim.get_last_ota_ack(),
+            "ota_versions": sim.list_ota_versions(),
+            "ota_status": sim.get_ota_status(),
+            "ota_base_url": sim.get_ota_base_url(),
             "new_messages": msgs,
         })
 
@@ -300,12 +435,15 @@ def run_web(sim: CloudSimulator, port: int = 8080) -> None:
             return jsonify({"topic": "config/update", "payload": p})
 
         if name == "app-ota":
-            p = sim.trigger_app_ota(
-                f"OTA-APP-{uuid.uuid4().hex[:6].upper()}", "v1.3.0",
-                "https://ota.example.com/app_v1.3.0.tar",
-                "a1b2c3d4e5f6", "MEUCIQD...",
-            )
-            return jsonify({"topic": "ota/app/version", "payload": p})
+            available = sim.list_ota_versions()
+            version = request.args.get("version") or (available[-1]["version"] if available else None)
+            if not version:
+                return jsonify({"error": "无可用 OTA 版本（ota-packages 目录无 manifest）"}), 400
+            try:
+                p = sim.trigger_app_ota_from_manifest(version)
+            except Exception as e:
+                return jsonify({"error": str(e)}), 500
+            return jsonify({"topic": "ota/app/version", "payload": p, "version": version})
 
         if name == "chassis-ota":
             p = sim.trigger_chassis_ota(
