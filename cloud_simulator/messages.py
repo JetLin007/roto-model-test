@@ -150,14 +150,16 @@ def make_voice_play(
     volume: Optional[int] = None,
     priority: Optional[str] = None,
     speaker: Optional[int] = None,
+    device_index: Optional[int] = None,
     operator_id: str = "cloud_admin",
 ) -> dict:
     """构造语音播报下行消息（cmd/voice）.
 
-    text:     要播报的文本内容（必填，车端 TTS 合成）
-    volume:   可选音量 0-10，None 表示用车端默认
-    priority: 可选优先级 NORMAL / HIGH，None 表示默认；防撞等安全优先级由车端安全节点接管
-    speaker:  可选发音人编号（BY-E001 [m*]: 3晓玲/51尹小坚/52易小强/53田蓓蓓/54唐老鸭/55小燕子），None 表示车端默认
+    text:         要播报的文本内容（必填，车端 TTS 合成）
+    volume:       可选音量 0-10，None 表示用车端默认
+    priority:     可选优先级 NORMAL / HIGH，None 表示默认；防撞等安全优先级由车端安全节点接管
+    speaker:      可选发音人编号（BY-E001 [m*]: 3晓玲/51尹小坚/52易小强/53田蓓蓓/54唐老鸭/55小燕子），None 表示车端默认
+    device_index: 可选目标 TTS 设备（0=第一路，1=第二路），None/不传=走设备 0
     """
     msg: dict = {
         "msg_id": _msg_id(),
@@ -171,7 +173,62 @@ def make_voice_play(
         msg["priority"] = priority
     if speaker is not None:
         msg["speaker"] = speaker
+    if device_index is not None:
+        msg["device_index"] = device_index
     return msg
+
+
+# ---------------------------------------------------------------------------
+# 2.2.7  语音库 CRUD / 设备管理   cmd/voice_config  ↔  voice/library
+# 云端下发 8 种大写 action，车端改库后自动上报 voice/library（全量）。
+# ACK 走 cmd/ack，按 ack_topic="cmd/voice_config" 过滤。
+# ---------------------------------------------------------------------------
+
+_VOICE_CONFIG_ACTIONS = {
+    "QUERY", "ADD", "UPDATE", "DELETE", "REPLACE",
+    "UPDATE_DEVICE",
+}
+
+
+def make_voice_config(
+    action: str,
+    item: Optional[dict] = None,
+    device: Optional[dict] = None,
+    items: Optional[list] = None,
+    device_index: Optional[int] = None,
+    operator_id: str = "cloud_admin",
+) -> dict:
+    """构造语音库 CRUD / 设备管理下行消息（cmd/voice_config）.
+
+    action:        必须为大写（会自动转大写校验）：
+                   QUERY / ADD / UPDATE / DELETE / REPLACE / UPDATE_DEVICE
+                   （设备固定两套 dev0/dev1，由车端硬编码，不支持新增/删除设备）
+    item:          ADD / UPDATE / DELETE 的语音条目
+    device:        UPDATE_DEVICE 的设备条目（只改默认参数）
+    items:         REPLACE 的条目数组（清空也要传 []）
+    device_index:  REPLACE 必填（255=清全库；0/1=只清该路）；其余 action 可选，默认 0
+    """
+    action = action.upper()
+    if action not in _VOICE_CONFIG_ACTIONS:
+        raise ValueError(
+            f"invalid voice_config action: {action!r} "
+            f"(must be one of {sorted(_VOICE_CONFIG_ACTIONS)})"
+        )
+    payload: dict = {
+        "msg_id": _msg_id(),
+        "timestamp": _ts(),
+        "action": action,
+        "operator_id": operator_id,
+    }
+    if device_index is not None:
+        payload["device_index"] = device_index
+    if action in ("ADD", "UPDATE", "DELETE") and item is not None:
+        payload["item"] = item
+    if action == "UPDATE_DEVICE" and device is not None:
+        payload["device"] = device
+    if action == "REPLACE" and items is not None:
+        payload["items"] = items
+    return payload
 
 
 def make_sim_alarm(

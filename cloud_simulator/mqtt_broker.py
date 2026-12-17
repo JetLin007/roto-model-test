@@ -273,8 +273,8 @@ class MqttBroker:
                                 pass
                             self.clients.pop(cid, None)
                         else:
-                            log.info(f"[{cid}] keepalive OK: idle={idle:.1f}s / timeout={timeout:.1f}s "
-                                    f"keepalive={session.keepalive}")  # ← debug → info
+                            log.debug(f"[{cid}] keepalive OK: idle={idle:.1f}s / timeout={timeout:.1f}s "
+                                    f"keepalive={session.keepalive}")
     def _handle_client(self, sock: socket.socket, addr):
         """处理单个客户端连接"""
         session = ClientSession(sock, addr)
@@ -319,18 +319,23 @@ class MqttBroker:
                     disconnect_reason = f"decode remaining length: {e}"
                     break
                 
-                # ★ 修复: 读 payload 前放大多个 timeout!
-                # 之前 sock.settimeout(5.0) 继承给 payload recv → 大 payload 或 TCP 分多段时 5s 不够
-                # → recv 只拿到部分字节就 incomplete payload 断开
+                # ★ 关键修复: 循环读满 remaining_len 字节!
+                # TCP 是流式协议, sock.recv(n) 只返回"最多"n 字节; 大 payload(如 voice/library 3738B)
+                # 跨多个 TCP 段到达时, 一次 recv 只拿到部分 → 被误判 incomplete 断开 → 车端断连风暴
                 sock.settimeout(60.0)
+                payload = b''
                 try:
-                    payload = sock.recv(remaining_len) if remaining_len > 0 else b''
+                    while len(payload) < remaining_len:
+                        chunk = sock.recv(remaining_len - len(payload))
+                        if not chunk:
+                            break
+                        payload += chunk
                 except socket.timeout:
-                    disconnect_reason = f"payload recv timeout after header (remaining={remaining_len})"
+                    disconnect_reason = f"payload recv timeout (got {len(payload)}/{remaining_len})"
                     break
 
-                if remaining_len > 0 and (not payload or len(payload) < remaining_len):
-                    disconnect_reason = f"incomplete payload {len(payload or b'')}/{remaining_len}"
+                if len(payload) < remaining_len:
+                    disconnect_reason = f"incomplete payload {len(payload)}/{remaining_len}"
                     break
                 
                 if is_bridge and (hb & 0xF0) == 0x10:
@@ -584,22 +589,22 @@ class MqttBroker:
             targets = list(self.clients.values())
         
         # ★ TRACE: 打印路由目标列表
-        log.info(f"[TRACE] route '{topic}' qos={qos} → 遍历 {len(targets)} 个 client:")
+        log.debug(f"[TRACE] route '{topic}' qos={qos} → 遍历 {len(targets)} 个 client:")
         for c in targets:
             subs = list(c.subscriptions.keys()) if hasattr(c, 'subscriptions') else []
-            log.info(f"  [TRACE]   client_id={c.client_id} subs={subs} (sender={sender.client_id})")
+            log.debug(f"  [TRACE]   client_id={c.client_id} subs={subs} (sender={sender.client_id})")
         
         for subscriber in targets:
             if subscriber is sender:
-                log.info(f"  [TRACE] skip sender {sender.client_id}")
+                log.debug(f"  [TRACE] skip sender {sender.client_id}")
                 continue
             
             # 找到订阅者对这个 topic 实际使用的 QoS (取所有匹配订阅中最大的)
             sub_qos = self._find_subscriber_qos(subscriber, topic)
             # ★ TRACE: 每个 subscriber 都打印
-            log.info(f"  [TRACE] subscriber={subscriber.client_id} sub_qos={sub_qos} (qos={qos})")
+            log.debug(f"  [TRACE] subscriber={subscriber.client_id} sub_qos={sub_qos} (qos={qos})")
             if sub_qos < 0:
-                log.info(f"  [TRACE]   → SKIP (no subscription match)")
+                log.debug(f"  [TRACE]   → SKIP (no subscription match)")
                 continue
             
             # MQTT 规范: deliver QoS = min(publisher_qos, subscriber_qos)
@@ -626,9 +631,9 @@ class MqttBroker:
             try:
                 subscriber.send(bytes(response))
                 subscriber.last_activity = time.time()  # ★ 发送成功也算 activity
-                log.info(f"  [TRACE] ✅ DELIVERED → [{subscriber.client_id}] (QoS={qos_to_use}, {len(response)}B)")
+                log.debug(f"  [TRACE] ✅ DELIVERED → [{subscriber.client_id}] (QoS={qos_to_use}, {len(response)}B)")
             except Exception as e:
-                log.info(f"  [TRACE] ❌ FAIL → [{subscriber.client_id}]: {e}")
+                log.debug(f"  [TRACE] ❌ FAIL → [{subscriber.client_id}]: {e}")
     
     def _find_subscriber_qos(self, subscriber: ClientSession, topic: str) -> int:
         """返回订阅者对 topic 的订阅 QoS, 没匹配返回 -1"""

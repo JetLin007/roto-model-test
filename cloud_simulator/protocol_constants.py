@@ -22,6 +22,7 @@ class Topics:
     CMD_MOTION      = "cmd/motion"        # QoS 0，速度帧
     CMD_DEVICE      = "cmd/device"
     CMD_VOICE       = "cmd/voice"       # 云端自定义语音播报下发（车端 bridge 转 ROS /voice_play）
+    CMD_VOICE_CONFIG = "cmd/voice_config"  # 语音库 CRUD + 设备管理（8 种大写 action）
     CONFIG_UPDATE   = "config/update"
     TIME_SYNC_RESP  = "cmd/time_sync_resp"
     OTA_APP_VER     = "ota/app/version"
@@ -35,6 +36,7 @@ class Topics:
     ALARM_NOTIFY   = "alarm/notify"
     OTA_STATUS     = "ota/status"
     TIME_SYNC_REQ  = "cmd/time_sync_req"
+    VOICE_LIBRARY  = "voice/library"    # 车端全量上报语音库（响应 QUERY 或变更后自动推）
 
     # --- 局域网主题（Kiosk ↔ 主控，云端模拟器只做观测） ---
     LOCAL_CART_STATUS  = "local/cart/status"
@@ -56,6 +58,7 @@ TOPIC_QOS = {
     Topics.CMD_MOTION: 0,
     Topics.CMD_DEVICE: 1,
     Topics.CMD_VOICE: 1,
+    Topics.CMD_VOICE_CONFIG: 1,
     Topics.CONFIG_UPDATE: 1,
     Topics.TIME_SYNC_RESP: 1,
     Topics.OTA_APP_VER: 1,
@@ -67,6 +70,7 @@ TOPIC_QOS = {
     Topics.ALARM_NOTIFY: 1,
     Topics.OTA_STATUS: 1,
     Topics.TIME_SYNC_REQ: 1,
+    Topics.VOICE_LIBRARY: 1,
 }
 
 

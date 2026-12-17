@@ -117,10 +117,16 @@ _PAGE = r"""
       <option value="54">唐老鸭（效果器）</option>
       <option value="55">小燕子（女童声）</option>
     </select>
+    <select id="voice_device" style="width:100%;padding:4px;margin-bottom:4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;" title="目标 TTS 设备（0=第一路，1=第二路）">
+      <option value="">设备 0（默认）</option>
+      <option value="0">设备 0</option>
+      <option value="1">设备 1</option>
+    </select>
     <button onclick="sendVoice()" style="width:100%;">🔊 下发语音播报</button>
     <div style="font-size:11px;color:#64748b;margin-top:4px;line-height:1.5;">
       下发 cmd/voice → 车端 bridge 转 ROS /voice_play → driver_audio 播放
     </div>
+    <button onclick="voiceQuery()" style="width:100%;margin-top:6px;">🔄 刷新语音库（QUERY）</button>
   </nav>
 
   <main>
@@ -137,6 +143,58 @@ _PAGE = r"""
     <h2>📲 OTA 升级进度</h2>
     <div id="ota_progress_card" style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.8;">
       暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>
+    </div>
+
+    <h2>🎙️ 语音库管理（voice/library ↔ cmd/voice_config）</h2>
+    <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:12px;">
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
+        <button onclick="voiceQuery()" style="padding:4px 12px;">🔄 刷新（QUERY）</button>
+        <span id="voice_ack_status" style="color:#64748b;font-size:11px;">未操作</span>
+        <span style="margin-left:auto;color:#64748b;font-size:11px;">车端上报后自动刷新 · 表格内直接编辑 text / 勾选 enabled</span>
+      </div>
+
+      <div style="color:#94a3b8;margin:6px 0 4px;">TTS 设备（device_index → cart_485_port(N+2)）</div>
+      <div id="voice_devices" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        <span style="color:#475569;">暂无设备数据，点「刷新」</span>
+      </div>
+
+      <div style="color:#94a3b8;margin:6px 0 4px;">语音条目（按 scene + enabled 路由播报）</div>
+      <table style="width:100%;font-size:11px;">
+        <thead><tr>
+          <th>id</th><th>dev</th><th>scene</th><th>text</th><th>speaker</th><th>vol</th><th>enabled</th><th>sort</th><th>操作</th>
+        </tr></thead>
+        <tbody id="voice_items_body"><tr><td colspan="9" style="color:#475569;">暂无条目，点下方新增或刷新</td></tr></tbody>
+      </table>
+
+      <details style="margin-top:8px;"><summary style="cursor:pointer;color:#38bdf8;">＋ 新增语音条目（ADD）</summary>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;align-items:center;">
+          <input id="vadd_scene" placeholder="scene*" style="flex:1;min-width:80px;padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;">
+          <input id="vadd_text" placeholder="text*" style="flex:2;min-width:130px;padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;">
+          <select id="vadd_device" style="padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;" title="device_index">
+            <option value="0">dev0</option><option value="1">dev1</option>
+          </select>
+          <select id="vadd_speaker" style="padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;" title="speaker（空=设备默认）">
+            <option value="">默认</option>
+            <option value="3">3晓玲</option><option value="51">51</option><option value="52">52</option><option value="53">53</option><option value="54">54</option><option value="55">55</option>
+          </select>
+          <input id="vadd_volume" type="number" min="0" max="10" placeholder="vol" style="width:48px;padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;">
+          <label style="font-size:11px;color:#94a3b8;"><input type="checkbox" id="vadd_enabled" checked> enabled</label>
+          <input id="vadd_sort" type="number" value="1" style="width:42px;padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;" title="sort_order">
+          <button onclick="voiceAdd()" style="padding:3px 10px;">新增</button>
+        </div>
+      </details>
+
+      <details style="margin-top:6px;"><summary style="cursor:pointer;color:#f59e0b;">⚠ 全量替换/清空（REPLACE，事务保证）</summary>
+        <div style="margin-top:6px;">
+          <select id="vrep_device" style="padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;">
+            <option value="0">只替换 dev0</option>
+            <option value="1">只替换 dev1</option>
+            <option value="255">清空全库（255）</option>
+          </select>
+          <textarea id="vrep_items" rows="2" placeholder='items JSON，例：[{"scene":"boot","text":"系统启动"}]；清空传 []' style="width:100%;margin-top:4px;padding:3px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;font-family:monospace;"></textarea>
+          <button onclick="voiceReplace()" style="margin-top:4px;padding:3px 10px;">执行 REPLACE</button>
+        </div>
+      </details>
     </div>
 
     <h2>🚨 告警</h2>
@@ -299,10 +357,12 @@ async function sendVoice() {
   const volume = document.getElementById('voice_volume').value;
   const priority = document.getElementById('voice_priority').value;
   const speaker = document.getElementById('voice_speaker').value;
+  const device = document.getElementById('voice_device').value;
   const body = { text };
   if (volume) body.volume = parseInt(volume, 10);
   if (priority) body.priority = priority;
   if (speaker) body.speaker = parseInt(speaker, 10);
+  if (device) body.device_index = parseInt(device, 10);
   const r = await fetch('/api/cmd/voice', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -314,12 +374,158 @@ async function sendVoice() {
   ta.value = '';
 }
 
+// ===== 语音库管理（cmd/voice_config ↔ voice/library） =====
+function _speakerLabel(s) {
+  if (s === null || s === undefined || s === '') return '默认';
+  const m = {3:'3晓玲',51:'51尹小坚',52:'52易小强',53:'53田蓓蓓',54:'54唐老鸭',55:'55小燕子'};
+  return m[s] || s;
+}
+
+async function voiceConfig(body) {
+  const r = await fetch('/api/cmd/voice_config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (j.error) { alert('语音库操作失败: ' + j.error); return null; }
+  append('TX', j.topic, j.payload || {});
+  return j.payload;
+}
+
+function voiceQuery() { voiceConfig({ action: 'QUERY' }); }
+
+function voiceAdd() {
+  const scene = document.getElementById('vadd_scene').value.trim();
+  const text = document.getElementById('vadd_text').value.trim();
+  if (!scene || !text) { alert('scene 和 text 必填'); return; }
+  const item = { scene, text };
+  item.device_index = parseInt(document.getElementById('vadd_device').value, 10);
+  const sp = document.getElementById('vadd_speaker').value;
+  if (sp) item.speaker = parseInt(sp, 10);
+  const vol = document.getElementById('vadd_volume').value;
+  if (vol) item.volume = parseInt(vol, 10);
+  item.enabled = document.getElementById('vadd_enabled').checked;
+  const so = document.getElementById('vadd_sort').value;
+  if (so) item.sort_order = parseInt(so, 10);
+  voiceConfig({ action: 'ADD', item });
+  document.getElementById('vadd_scene').value = '';
+  document.getElementById('vadd_text').value = '';
+}
+
+function voiceUpdateItem(id, fields) {
+  const item = Object.assign({ id }, fields);
+  voiceConfig({ action: 'UPDATE', item });
+}
+
+function voiceInlineText(id, text) {
+  text = (text || '').trim();
+  if (!text) return;
+  voiceUpdateItem(id, { text });
+}
+
+function voiceEditItem(item) {
+  const copy = Object.assign({}, item);
+  delete copy.updated_at;
+  const s = prompt('编辑语音条目（修改后下发 UPDATE，只改填了的字段；port 不可改）', JSON.stringify(copy, null, 2));
+  if (!s) return;
+  try {
+    const parsed = JSON.parse(s);
+    parsed.id = item.id;
+    voiceConfig({ action: 'UPDATE', item: parsed });
+  } catch (e) { alert('JSON 解析失败: ' + e.message); }
+}
+
+function voiceDeleteItem(id) {
+  if (!confirm('确认删除条目 id=' + id + ' ?')) return;
+  voiceConfig({ action: 'DELETE', item: { id } });
+}
+
+function voiceEditDevice(dev) {
+  const copy = Object.assign({}, dev);
+  delete copy.port;
+  delete copy.baudrate;
+  const s = prompt('编辑设备默认参数（下发 UPDATE_DEVICE；port / baudrate 不可改）', JSON.stringify(copy, null, 2));
+  if (!s) return;
+  try {
+    const parsed = JSON.parse(s);
+    parsed.device_index = dev.device_index;
+    delete parsed.port;
+    delete parsed.baudrate;
+    voiceConfig({ action: 'UPDATE_DEVICE', device: parsed });
+  } catch (e) { alert('JSON 解析失败: ' + e.message); }
+}
+
+function voiceReplace() {
+  const device_index = parseInt(document.getElementById('vrep_device').value, 10);
+  const raw = document.getElementById('vrep_items').value.trim() || '[]';
+  let items;
+  try { items = JSON.parse(raw); } catch (e) { alert('items JSON 解析失败: ' + e.message); return; }
+  if (!Array.isArray(items)) { alert('items 必须是数组'); return; }
+  if (!confirm('确认 REPLACE device_index=' + device_index + ' 共 ' + items.length + ' 条？（255=清空全库）')) return;
+  voiceConfig({ action: 'REPLACE', device_index, items });
+}
+
+function renderVoiceLibrary(j) {
+  const ackEl = document.getElementById('voice_ack_status');
+  if (ackEl) {
+    const a = j.last_voice_config_ack;
+    if (a) {
+      const ok = a.status === 'SUCCESS';
+      ackEl.innerHTML = (ok ? '<span style="color:#22c55e">●</span> ' : '<span style="color:#ef4444">●</span> ') +
+        'ACK ' + a.status + (a.error_code ? ' err=' + a.error_code : '') +
+        ' <span style="color:#475569">msg=' + String(a.ack_msg_id || '').slice(0, 8) + '</span>';
+    }
+  }
+  const lib = j.voice_library;
+  if (!lib) return;
+  const devBox = document.getElementById('voice_devices');
+  if (devBox) {
+    const devs = lib.devices || [];
+    if (!devs.length) { devBox.innerHTML = '<span style="color:#475569;">暂无设备</span>'; }
+    else {
+      devBox.innerHTML = devs.map(d => {
+        const tag = d.enabled ? '<span style="color:#22c55e">●</span>' : '<span style="color:#64748b">○</span>';
+        const dj = JSON.stringify(d).replace(/'/g, '&#39;');
+        return '<div style="background:#0f172a;border:1px solid #334155;border-radius:4px;padding:5px 8px;min-width:150px;">' +
+          '<div style="display:flex;justify-content:space-between;">' +
+          '<span style="color:#38bdf8;font-weight:bold;">dev' + d.device_index + '</span><span>' + tag + '</span></div>' +
+          '<div style="color:#94a3b8;font-size:10px;line-height:1.6;">' +
+          'spk=' + _speakerLabel(d.default_speaker) + ' vol=' + d.default_volume + '<br>' +
+          'timeout=' + d.timeout + 's<br>inter=' + d.inter_msg_ms + 'ms</div>' +
+          '<button onclick=\'voiceEditDevice(' + dj + ')\' style="margin-top:3px;padding:1px 6px;font-size:10px;">编辑默认</button></div>';
+      }).join('');
+    }
+  }
+  const tb = document.getElementById('voice_items_body');
+  if (tb) {
+    const items = lib.items || [];
+    if (!items.length) { tb.innerHTML = '<tr><td colspan="9" style="color:#475569;">暂无条目</td></tr>'; }
+    else {
+      tb.innerHTML = items.map(it => {
+        const sp = (it.speaker === null || it.speaker === undefined) ? '<span style="color:#64748b">默认</span>' : _speakerLabel(it.speaker);
+        const vol = (it.volume === null || it.volume === undefined) ? '<span style="color:#64748b">默认</span>' : it.volume;
+        const ij = JSON.stringify(it).replace(/'/g, '&#39;');
+        return '<tr><td>' + it.id + '</td><td>' + it.device_index + '</td>' +
+          '<td><code style="color:#a5b4fc;">' + it.scene + '</code></td>' +
+          '<td contenteditable="true" onblur="voiceInlineText(' + it.id + ', this.innerText)" style="cursor:text;" title="点击编辑 text，失焦自动 UPDATE">' + it.text + '</td>' +
+          '<td>' + sp + '</td><td>' + vol + '</td>' +
+          '<td><input type="checkbox" ' + (it.enabled ? 'checked' : '') + ' onchange="voiceUpdateItem(' + it.id + ', {enabled: this.checked})"></td>' +
+          '<td>' + it.sort_order + '</td>' +
+          '<td><button onclick=\'voiceEditItem(' + ij + ')\' style="padding:1px 5px;font-size:10px;">编辑</button> ' +
+          '<button onclick="voiceDeleteItem(' + it.id + ')" style="padding:1px 5px;font-size:10px;color:#fca5a5;">删</button></td></tr>';
+      }).join('');
+    }
+  }
+}
+
 async function poll() {
   if (!_catalogLoaded) { _catalogLoaded = true; loadCatalog(); }
   try {
     const r = await fetch('/api/poll');
     const j = await r.json();
     document.getElementById('cart_id').textContent = j.cart_id;
+    renderVoiceLibrary(j);
     if (j.connected) { cs.innerHTML='<span class="dot" style="background:#22c55e"></span>已连接'; cs.className='ok'; }
     else { cs.innerHTML='<span class="dot" style="background:#ef4444"></span>未连接'; cs.className='err'; }
 
@@ -536,6 +742,8 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             "active_alarms": sim.get_active_alarms(),
             "alarm_history": sim.get_alarm_history(limit=50),
             "sim_enabled": sim.get_sim_enabled(),
+            "voice_library": sim.get_voice_library(),
+            "last_voice_config_ack": sim.get_last_voice_config_ack(),
             "new_messages": msgs,
         })
 
@@ -609,11 +817,31 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             volume = data.get("volume")
             priority = data.get("priority")
             speaker = data.get("speaker")
+            device_index = data.get("device_index")
             try:
-                p = sim.send_voice(text, volume=volume, priority=priority, speaker=speaker)
+                p = sim.send_voice(
+                    text, volume=volume, priority=priority,
+                    speaker=speaker, device_index=device_index,
+                )
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
             return jsonify({"topic": "cmd/voice", "payload": p})
+
+        if name == "voice_config":
+            data = request.get_json(silent=True) or {}
+            action = data.get("action")
+            item = data.get("item")
+            device = data.get("device")
+            items = data.get("items")
+            device_index = data.get("device_index")
+            try:
+                p = sim.send_voice_config(
+                    action, item=item, device=device,
+                    items=items, device_index=device_index,
+                )
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            return jsonify({"topic": "cmd/voice_config", "payload": p})
 
         if name == "config":
             p = sim.send_config(

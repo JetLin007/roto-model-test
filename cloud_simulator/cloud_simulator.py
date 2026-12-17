@@ -119,6 +119,10 @@ class CloudSimulator:
         # 模拟异常总开关（PC 端一键下发 cmd/device，乐观状态；车端异步生效）
         self._sim_enabled: bool = False
 
+        # 语音库管理：车端 voice/library 全量上报缓存 + 最近一次 voice_config ACK
+        self._voice_library: Optional[dict] = None
+        self._last_voice_config_ack: Optional[dict] = None
+
         # 事件回调（供 Web UI / 测试脚本扩展）
         self.on_state_report: Optional[Callable[[dict], None]] = None
         self.on_task_event: Optional[Callable[[dict], None]] = None
@@ -137,6 +141,7 @@ class CloudSimulator:
         self.client.on(Topics.RFID_INVENTORY, self._on_other)
         self.client.on(Topics.ALARM_NOTIFY,   self._on_other)
         self.client.on(Topics.OTA_STATUS,     self._on_other)
+        self.client.on(Topics.VOICE_LIBRARY,  self._on_voice_library)
         self.client.connect()
         # OTA：计算 base_url（用户指定 url 或自动检测 IP），按需启动 HTTP 服务器
         if self._ota_http or self._ota_http_url:
@@ -339,20 +344,56 @@ class CloudSimulator:
         text: str,
         volume: Optional[int] = None,
         priority: Optional[str] = None,
-        speaker: Optional[str] = None,
+        speaker: Optional[int] = None,
+        device_index: Optional[int] = None,
     ) -> dict:
         """下发自定义语音播报内容到 cmd/voice.
 
-        text: 要播报的文本（必填，非空）
+        text:         要播报的文本（必填，非空）
+        device_index: 目标 TTS 设备（0=第一路，1=第二路），None=走设备 0
         车端 bridge 订阅 cmd/voice 后转 robot_msgs 发到 /voice_play，由 driver_audio 播放。
         """
         text = (text or "").strip()
         if not text:
             raise ValueError("语音内容不能为空")
-        payload = msg.make_voice_play(text, volume=volume, priority=priority, speaker=speaker)
+        payload = msg.make_voice_play(
+            text, volume=volume, priority=priority, speaker=speaker, device_index=device_index
+        )
         self.client.publish(Topics.CMD_VOICE, payload)
         self._log("TX", Topics.CMD_VOICE, payload)
-        logger.info(f"→ 语音播报: priority={priority} volume={volume} text={text[:40]!r}")
+        logger.info(
+            f"→ 语音播报: dev={device_index} priority={priority} "
+            f"volume={volume} text={text[:40]!r}"
+        )
+        return payload
+
+    # --- 语音库 CRUD / 设备管理（cmd/voice_config ↔ voice/library）---
+
+    def send_voice_config(
+        self,
+        action: str,
+        item: Optional[dict] = None,
+        device: Optional[dict] = None,
+        items: Optional[list] = None,
+        device_index: Optional[int] = None,
+    ) -> dict:
+        """下发语音库 CRUD / 设备管理指令到 cmd/voice_config.
+
+        action: 8 种大写之一（自动转大写校验）：
+                QUERY / ADD / UPDATE / DELETE / REPLACE /
+                ADD_DEVICE / UPDATE_DEVICE / DELETE_DEVICE
+        返回下发 payload（含 msg_id，便于匹配 cmd/ack 回的 ack_msg_id）。
+        车端改库成功后会自动上报 voice/library（全量），UI 据此刷新展示。
+        """
+        payload = msg.make_voice_config(
+            action, item=item, device=device, items=items, device_index=device_index
+        )
+        self.client.publish(Topics.CMD_VOICE_CONFIG, payload)
+        self._log("TX", Topics.CMD_VOICE_CONFIG, payload)
+        logger.info(
+            f"→ 语音库 {payload['action']}: item={item} device={device} "
+            f"items={items} idx={device_index}"
+        )
         return payload
 
     # --- 设备指令记录 / 远控状态机（供 Web UI 观测闭环）---
@@ -581,6 +622,10 @@ class CloudSimulator:
             self._last_ota_ack = parsed
             logger.info(f"← ACK ota({ack_topic})  status={status}  err={err_code}")
 
+        elif ack_topic == Topics.CMD_VOICE_CONFIG:
+            self._last_voice_config_ack = parsed
+            logger.info(f"← ACK voice_config  status={status}  err={err_code}")
+
         if self.on_ack:
             self.on_ack(parsed)
 
@@ -688,6 +733,17 @@ class CloudSimulator:
         self._log("TX", Topics.TIME_SYNC_RESP, resp)
         logger.debug("→ time_sync_resp (offset=((t2-t1)+(t3-t4))/2)")
 
+    def _on_voice_library(self, topic_suffix: str, payload: dict) -> None:
+        """车端 voice/library 全量上报：缓存供 Web UI 展示."""
+        self._voice_library = payload
+        self._log("RX", topic_suffix, payload)
+        devices = payload.get("devices", []) or []
+        items = payload.get("items", []) or []
+        logger.info(
+            f"← 语音库上报: cart={payload.get('cart_id')} "
+            f"devices={len(devices)} items={len(items)}"
+        )
+
     def _on_other(self, topic_suffix: str, payload: dict) -> None:
         self._log("RX", topic_suffix, payload)
         if topic_suffix == Topics.ALARM_NOTIFY:
@@ -780,6 +836,14 @@ class CloudSimulator:
 
     def get_last_ota_ack(self) -> Optional[dict]:
         return self._last_ota_ack
+
+    def get_voice_library(self) -> Optional[dict]:
+        """车端 voice/library 最近一次全量上报（devices + items），未收到则 None."""
+        return self._voice_library
+
+    def get_last_voice_config_ack(self) -> Optional[dict]:
+        """最近一次 cmd/voice_config 的 ACK（按 ack_topic 过滤）."""
+        return self._last_voice_config_ack
 
     def get_ota_status(self) -> Optional[dict]:
         """最近一次车端 ota/status 上行（stage/progress/result）."""
