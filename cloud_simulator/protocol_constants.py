@@ -166,6 +166,12 @@ class DeviceCommand(str, Enum):
     EXIT_REMOTE     = "EXIT_REMOTE"
 
 
+# 模拟控制命令（cmd/device.command，数值型，车端 sim_control_node 消费）
+# 与 DeviceCommand 字符串枚举并存：现有字符串命令不变，新增数值命令
+CMD_SIM_FAULT = 5   # 模拟外设/订单故障开关（module_id: ORDER_TASK / ALL ...）
+CMD_SIM_ALARM = 6   # 模拟周期告警开关（module_id: BMS_* / ALL ...）
+
+
 # ---------------------------------------------------------------------------
 # 取消原因
 # ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@
 支持: CONNECT / SUBSCRIBE / PUBLISH / PING / DISCONNECT / KEEPALIVE
 不支持: TLS / 鉴权 / QoS2 / 遗嘱消息 / Retain
 
-启动: python mqtt_broker.py [--host 0.0.0.0 --port 1883]
+启动: python mqtt_broker.py [--host 0.0.0.0 --port 1885]
 """
 
 import argparse

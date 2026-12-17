@@ -28,8 +28,10 @@ _PAGE = r"""
   body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
          margin:0; background:#0f172a; color:#e2e8f0; }
   .wrap { display:grid; grid-template-columns:260px 1fr; min-height:100vh; }
-  nav { background:#1e293b; padding:18px; border-right:1px solid #334155; }
-  main { padding:20px 28px; overflow:auto; }
+  nav { background:#1e293b; padding:18px; border-right:1px solid #334155;
+        position: sticky; top: 0; align-self: start;
+        height: 100vh; overflow-y: auto; box-sizing: border-box; }
+  main { padding:20px 28px; }
   h1 { font-size:17px; color:#38bdf8; margin:0 0 12px; }
   h2 { font-size:13px; color:#94a3b8; margin:20px 0 8px; text-transform:uppercase; letter-spacing:1px; }
   button { background:#0ea5e9; color:#fff; border:0; padding:7px 12px; border-radius:5px;
@@ -60,9 +62,10 @@ _PAGE = r"""
     <div style="font-size:12px;">远控: <span id="remote_state" class="badge">--</span></div>
 
     <h2>订单履约</h2>
-    <button onclick="sendCmd('order')">📦 下发演示订单</button>
-    <button class="danger" onclick="sendCmd('cancel')">❌ 取消 TASK-001</button>
-    <button onclick="sendCmd('query')">🔍 查询 TASK-001</button>
+    <div id="order_catalog" style="font-size:12px;max-height:180px;overflow-y:auto;margin:4px 0;"></div>
+    <button onclick="placeOrder()" style="width:100%;">📦 下发订单（已选 <span id="order_sel_count">0</span>）</button>
+    <button class="danger" onclick="sendCmd('cancel')" style="width:100%;margin-top:4px;">❌ 取消 TASK-001</button>
+    <button onclick="sendCmd('query')" style="width:100%;">🔍 查询 TASK-001</button>
 
     <h2>远控与设备</h2>
     <button class="warn" onclick="sendCmd('drive')">🚗 远控直行 3s</button>
@@ -78,6 +81,14 @@ _PAGE = r"""
     </select>
     <button class="warn" onclick="sendAppOta()">📲 应用层 OTA（真实 manifest）</button>
     <button onclick="sendCmd('chassis-ota')">🛠️ 底盘 OTA</button>
+
+    <h2>模拟异常控制</h2>
+    <button id="sim_toggle_btn" class="warn" onclick="simToggle()" style="width:100%;">⏳ 加载中...</button>
+    <div style="font-size:11px;color:#64748b;margin-top:4px;line-height:1.5;">
+      一键下发 cmd/device → 车端 sim_control_node：<br>
+      开 → BMS告警 / 订单异常 / 自检告警 全注入<br>
+      关 → 全部解除并恢复
+    </div>
   </nav>
 
   <main>
@@ -96,12 +107,20 @@ _PAGE = r"""
       暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>
     </div>
 
+    <h2>🚨 告警</h2>
+    <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:12px;">
+      <div style="margin-bottom:6px;color:#f87171;font-weight:bold;">当前活跃（<span id="active_alarm_count">0</span>）</div>
+      <div id="active_alarms_list" style="color:#fca5a5;line-height:1.7;">暂无活跃告警</div>
+      <div style="margin:8px 0 4px;color:#94a3b8;border-top:1px solid #1e293b;padding-top:6px;">最近历史</div>
+      <div id="alarm_history_list" style="color:#94a3b8;max-height:180px;overflow-y:auto;line-height:1.7;">暂无告警记录</div>
+    </div>
+
     <h2>📡 实时消息流（最近 200 条）</h2>
     <pre id="msg_log">等待消息…</pre>
 
     <h2>📋 任务清单</h2>
     <table>
-      <thead><tr><th>task_id</th><th>order_id</th><th>state</th><th>final</th><th>last_event</th></tr></thead>
+      <thead><tr><th>task_id</th><th>order_id</th><th>state</th><th>final</th><th>last_event</th><th>异常</th></tr></thead>
       <tbody id="task_body"></tbody>
     </table>
 
@@ -178,10 +197,53 @@ function append(direction, topic, payload) {
   while (logEl.childElementCount > 200) logEl.lastElementChild.remove();
 }
 
+let _catalogLoaded = false;
+async function loadCatalog() {
+  try {
+    const r = await fetch('/api/catalog');
+    const cats = await r.json();
+    const box = document.getElementById('order_catalog');
+    if (!box) return;
+    box.innerHTML = cats.map(c => `
+      <div style="margin-bottom:5px;">
+        <div style="color:#94a3b8;font-weight:bold;margin:2px 0 1px;">${c.name}</div>
+        ${c.skus.map(s => `
+          <label style="display:block;padding:1px 0;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" data-category="${c.key}" data-sku="${s.sku}" onchange="updateOrderSelCount()"> ${s.name}
+          </label>`).join('')}
+      </div>`).join('');
+  } catch (e) { /* 静默：catalog 拉取失败不影响其他功能 */ }
+}
+function updateOrderSelCount() {
+  const n = document.querySelectorAll('#order_catalog input[type=checkbox]:checked').length;
+  const el = document.getElementById('order_sel_count');
+  if (el) el.textContent = n;
+}
+async function placeOrder() {
+  const checks = document.querySelectorAll('#order_catalog input[type=checkbox]:checked');
+  const items = [];
+  checks.forEach(c => items.push({category: c.dataset.category, sku: c.dataset.sku}));
+  if (!items.length) { alert('请先勾选要下单的商品'); return; }
+  const r = await fetch('/api/cmd/order', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({items: items}),
+  });
+  const j = await r.json();
+  if (j.error) { alert('下单失败: ' + j.error); return; }
+  append('TX', j.topic, j.payload || {});
+  checks.forEach(c => c.checked = false);
+  updateOrderSelCount();
+}
 async function sendCmd(cmd) {
   const r = await fetch('/api/cmd/' + cmd, {method:'POST'});
   const j = await r.json();
   if (j.topic) append('TX', j.topic, j.payload || {});
+}
+
+async function simToggle() {
+  // 一键全开/全关：后端下发 cmd/device(command 5+6)，命令流水由 poll 自动带回
+  await fetch('/api/cmd/sim-toggle', {method:'POST'});
 }
 
 async function sendAppOta() {
@@ -195,12 +257,25 @@ async function sendAppOta() {
 }
 
 async function poll() {
+  if (!_catalogLoaded) { _catalogLoaded = true; loadCatalog(); }
   try {
     const r = await fetch('/api/poll');
     const j = await r.json();
     document.getElementById('cart_id').textContent = j.cart_id;
     if (j.connected) { cs.innerHTML='<span class="dot" style="background:#22c55e"></span>已连接'; cs.className='ok'; }
     else { cs.innerHTML='<span class="dot" style="background:#ef4444"></span>未连接'; cs.className='err'; }
+
+    // 模拟异常总开关状态（一键全开/全关，下发 cmd/device 到车端）
+    const simBtn = document.getElementById('sim_toggle_btn');
+    if (simBtn) {
+      if (j.sim_enabled) {
+        simBtn.textContent = '🔴 模拟异常：开启（点击关闭）';
+        simBtn.className = 'danger';
+      } else {
+        simBtn.textContent = '⚪ 模拟异常：关闭（点击开启）';
+        simBtn.className = 'warn';
+      }
+    }
 
     if (j.state_report) {
       ss.textContent = j.state_report.system_state || '--';
@@ -232,7 +307,8 @@ async function poll() {
     const tbody = document.getElementById('task_body');
     tbody.innerHTML = j.tasks.map(t =>
       `<tr><td>${t.task_id}</td><td>${t.order_id}</td><td>${t.state}</td>` +
-      `<td>${t.final_status}</td><td>${t.last_event||''}</td></tr>`
+      `<td>${t.final_status}</td><td>${t.last_event||''}</td>` +
+      `<td style="color:${t.error_summary?'#fca5a5':'#475569'};">${t.error_summary||'-'}</td></tr>`
     ).join('');
 
     document.getElementById('topic_prefix').textContent = j.topic_prefix || '(empty)';
@@ -275,6 +351,55 @@ async function poll() {
       otaCard.innerHTML = `<b>任务</b> ${task} &nbsp; <b>目标</b> ${ver}<br><b>阶段</b> <span style="color:#38bdf8">${stage}</span> ${prog}${result}`;
     } else {
       otaCard.innerHTML = `暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>`;
+    }
+
+    // 告警：渲染活跃/历史（仅展示 RK 通过 MQTT 上报的告警，无手动注入入口）
+    const active = j.active_alarms || [];
+    document.getElementById('active_alarm_count').textContent = active.length;
+    const aList = document.getElementById('active_alarms_list');
+    if (active.length) {
+      aList.innerHTML = active.map(a => {
+        const t = a.timestamp ? new Date(a.timestamp).toLocaleTimeString() : '';
+        const lv = a.level_value != null ? a.level_value : -1;
+        // 按严重度着色：INFO(0)绿 / WARNING(1)黄 / CRITICAL(2)红
+        const dot = lv === 0 ? '🟢' : (lv === 1 ? '🟡' : (lv === 2 ? '🔴' : '⚪'));
+        const lvlCls = lv === 0 ? 'ok' : (lv === 1 ? 'warn' : 'err');
+        const semColor = lv === 0 ? '#86efac' : (lv === 1 ? '#fcd34d' : (lv === 2 ? '#fca5a5' : '#e2e8f0'));
+        const catTag = a.simulated
+          ? '<span style="background:#475569;color:#e2e8f0;padding:1px 6px;border-radius:10px;font-size:11px;">模拟</span>'
+          : (a.category ? `<span style="background:#334155;color:#cbd5e1;padding:1px 6px;border-radius:10px;font-size:11px;">${a.category}</span>` : '');
+        return `<div>${dot} <b>${a.code}</b> ${catTag} <span style="color:${semColor}">${a.semantic||''}</span> <span class="${lvlCls}">[${a.level||''}]</span> <span style="color:#64748b;">${t}</span></div>`;
+      }).join('');
+    } else {
+      aList.innerHTML = '<span style="color:#64748b;">暂无活跃告警</span>';
+    }
+    const hist = j.alarm_history || [];
+    const hList = document.getElementById('alarm_history_list');
+    if (hist.length) {
+      hList.innerHTML = hist.slice().reverse().map(a => {
+        const t = a.timestamp ? new Date(a.timestamp).toLocaleTimeString() : '';
+        let tag, semColor = '';
+        if (a.source === 'order') {
+          tag = '<span style="background:#f59e0b;color:#1f2937;padding:1px 6px;border-radius:10px;font-size:11px;">订单</span>';
+          semColor = a.level_value >= 2 ? '#fca5a5' : (a.level_value >= 1 ? '#fcd34d' : '#94a3b8');
+        } else {
+          const cleared = a.status === 1 || (a.status_name && String(a.status_name).toUpperCase().includes('CLEAR'));
+          const lv = a.level_value != null ? a.level_value : -1;
+          if (cleared) {
+            tag = '<span class="ok">CLEARED</span>';
+            semColor = '#86efac';
+          } else {
+            tag = lv === 0 ? '<span class="ok">ACTIVE</span>' : (lv === 1 ? '<span class="warn">ACTIVE</span>' : '<span class="err">ACTIVE</span>');
+            semColor = lv === 0 ? '#86efac' : (lv === 1 ? '#fcd34d' : (lv === 2 ? '#fca5a5' : semColor));
+          }
+        }
+        const catTag = (a.source !== 'order' && a.simulated)
+          ? '<span style="background:#475569;color:#e2e8f0;padding:1px 6px;border-radius:10px;font-size:11px;">模拟</span>'
+          : ((a.source !== 'order' && a.category) ? `<span style="background:#334155;color:#cbd5e1;padding:1px 6px;border-radius:10px;font-size:11px;">${a.category}</span>` : '');
+        return `<div>${tag} <b>${a.code}</b> ${catTag} <span style="${semColor?('color:'+semColor):''}">${a.semantic||''}</span> <span style="color:#64748b;">${t}</span></div>`;
+      }).join('');
+    } else {
+      hList.innerHTML = '<span style="color:#64748b;">暂无告警记录</span>';
     }
   } catch(e) { /* 忽略轮询瞬时错误 */ }
 }
@@ -324,6 +449,11 @@ def run_web(sim: CloudSimulator, port: int = 8080,
                 .replace('__AMAP_KEY__', amap_key or '')
                 .replace('__AMAP_SECURITY_CODE__', amap_security_code or ''))
 
+    @app.get("/api/catalog")
+    def catalog_list():
+        from . import catalog
+        return jsonify(catalog.list_catalog())
+
     @app.get("/api/poll")
     def poll():
         with lock:
@@ -343,46 +473,21 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             "ota_versions": sim.list_ota_versions(),
             "ota_status": sim.get_ota_status(),
             "ota_base_url": sim.get_ota_base_url(),
+            "active_alarms": sim.get_active_alarms(),
+            "alarm_history": sim.get_alarm_history(limit=50),
+            "sim_enabled": sim.get_sim_enabled(),
             "new_messages": msgs,
         })
 
     @app.post("/api/cmd/<name>")
     def cmd(name):
         if name == "order":
-            ts = int(time.time())
-            order = sim.place_order(
-                f"ORD-{ts}", f"TASK-{ts}",
-                [
-                    {
-                        "action_id": "ACT-001",
-                        "order_item_id": "ITEM-001",
-                        "sku": "COFFEE_LATTE_L_HOT",
-                        "target": "COFFEE_MACHINE",
-                        "module_id": "COFFEE-01",
-                        "action_type": "MAKE",
-                        "params": {
-                            "recipe_version": "v2.1", "pickup_code": "0088",
-                            "qty": 1, "sugar": 0, "ice": "NO_ICE",
-                            "cup_ml": 300, "temperature_mode": "HOT",
-                        },
-                    },
-                    {
-                        "action_id": "ACT-002",
-                        "order_item_id": "ITEM-002",
-                        "sku": "MERCH_CUP_01",
-                        "target": "MERCHANDISE_CABINET",
-                        "cabinet_id": "MERCH-01",
-                        "action_type": "UNLOCK",
-                        "params": {
-                            "duration_sec": 60,
-                            "authorized_rfid_list": ["RFID_M_001"],
-                            "qty": 1,
-                            "transaction_id": f"TXN-{uuid.uuid4().hex[:8]}",
-                        },
-                    },
-                ],
-                pickup_code="0088",
-            )
+            data = request.get_json(silent=True) or {}
+            selected = data.get("items") or []
+            try:
+                order = sim.place_selected_order(selected)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
             return jsonify({"topic": "cmd/order", "payload": order})
 
         if name == "cancel":
@@ -425,6 +530,10 @@ def run_web(sim: CloudSimulator, port: int = 8080,
         if name == "stop":
             p = sim.stop_device("COFFEE_MACHINE", "COFFEE-01")
             return jsonify({"topic": "cmd/device", "payload": p})
+
+        if name == "sim-toggle":
+            enabled = sim.sim_toggle()
+            return jsonify({"sim_enabled": enabled, "topic": "cmd/device"})
 
         if name == "config":
             p = sim.send_config(

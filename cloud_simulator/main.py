@@ -1,15 +1,6 @@
 """云端模拟器 —— CLI 入口.
 
-用法（在 e:\\workspace\\CT003 目录下执行）:
-
-    # 交互式会话
-    python -m cloud_simulator.main
-
-    # 指定 Broker / 车号
-    python -m cloud_simulator.main --broker broker.emqx.io --cart-id cart-0000001
-
-    # 跑一次完整订单场景后退出
-    python -m cloud_simulator.main --run-once
+用法（在 cloud_simulator 目录下执行）:
 
     # 启动 Web UI（需 flask）
     python -m cloud_simulator.main --web --port 8080

@@ -18,6 +18,8 @@ from collections import deque
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Optional
 
+from . import alarms
+from . import order_errors
 from . import ota_packages
 from .logger import logger
 from .mqtt_client import MqttClient
@@ -37,6 +39,7 @@ class TaskRecord:
     created_at: int = field(default_factory=lambda: int(time.time() * 1000))
     last_event: str = ""
     final_status: str = ""         # SUCCESS / FAILED / CANCELLED / (ack 错误码)
+    error_summary: str = ""        # 语义化错误摘要（ack 拒绝 / 动作失败等，供 UI 展示）
 
 
 @dataclass
@@ -109,6 +112,12 @@ class CloudSimulator:
         self._http_server = None
         self._ota_base_url: Optional[str] = None   # start() 时计算
         self._last_ota_status: Optional[dict] = None  # 车端 ota/status 上行
+
+        # 告警：按 code 维护当前活跃告警 + 历史流水（支持 ACTIVE/CLEARED 恢复匹配）
+        self._active_alarms: dict[str, dict] = {}   # code -> enrich 后的告警记录
+        self._alarm_history: deque = deque(maxlen=500)  # 所有收到/注入的告警（含恢复）
+        # 模拟异常总开关（PC 端一键下发 cmd/device，乐观状态；车端异步生效）
+        self._sim_enabled: bool = False
 
         # 事件回调（供 Web UI / 测试脚本扩展）
         self.on_state_report: Optional[Callable[[dict], None]] = None
@@ -192,6 +201,19 @@ class CloudSimulator:
             )
         logger.info(f"→ 订单 {order_id} / {task_id} ({len(actions)} 个动作)")
         return payload
+
+    def place_selected_order(self, selected: list[dict]) -> dict:
+        """按选中的商品目录项下单（支持一单多品类混合）.
+
+        selected: [{"category": "coffee", "sku": "COFFEE_LATTE_L_HOT"}, ...]
+        商品字段全部来自 catalog.PRODUCT_CATALOG 同一条目，避免串配。
+        """
+        from . import catalog
+        actions = catalog.build_actions(selected)
+        if not actions:
+            raise ValueError("未选择任何有效商品")
+        ts = int(time.time())
+        return self.place_order(f"ORD-{ts}", f"TASK-{ts}", actions, pickup_code="0088")
 
     def cancel_task(
         self,
@@ -278,6 +300,49 @@ class CloudSimulator:
         self._log("TX", Topics.CMD_DEVICE, payload)
         self._record_device_cmd(payload)
         return payload
+
+    # --- 模拟控制（方案 A：cmd/device 数值 command，车端 sim_control_node 消费）---
+
+    def set_sim_control(
+        self,
+        command: int,
+        module_id: str = "ALL",
+        enable: bool = True,
+        hold_sec: Optional[int] = None,
+    ) -> dict:
+        """下发一条模拟控制命令到 cmd/device.
+
+        command: 5=CMD_SIM_FAULT(外设/订单故障)  6=CMD_SIM_ALARM(周期告警)
+        module_id: 具体模块(ORDER_TASK/BMS_*) 或 "ALL" 表示该类全开/全关
+        enable: True 开启注入 / False 解除并恢复
+        """
+        payload = msg.make_sim_control("SIMULATOR", module_id, command, enable, hold_sec)
+        self.client.publish(Topics.CMD_DEVICE, payload)
+        self._log("TX", Topics.CMD_DEVICE, payload)
+        self._record_device_cmd(payload)
+        logger.info(
+            f"→ 模拟控制: command={command} module={module_id} "
+            f"enable={enable} hold={hold_sec}"
+        )
+        return payload
+
+    def sim_switch_all(self, enable: bool) -> list[dict]:
+        """一键全开/全关所有模拟项：发 SIM_FAULT(5) + SIM_ALARM(6) 两条, module=ALL."""
+        from .protocol_constants import CMD_SIM_FAULT, CMD_SIM_ALARM
+        return [
+            self.set_sim_control(CMD_SIM_FAULT, "ALL", enable),
+            self.set_sim_control(CMD_SIM_ALARM, "ALL", enable),
+        ]
+
+    def sim_toggle(self) -> bool:
+        """翻转模拟异常总开关（乐观状态），返回新状态；同时下发全开/全关命令."""
+        self._sim_enabled = not self._sim_enabled
+        self.sim_switch_all(self._sim_enabled)
+        logger.info(f"模拟异常总开关 → {'开启' if self._sim_enabled else '关闭'}")
+        return self._sim_enabled
+
+    def get_sim_enabled(self) -> bool:
+        return self._sim_enabled
 
     # --- 设备指令记录 / 远控状态机（供 Web UI 观测闭环）---
 
@@ -399,6 +464,35 @@ class CloudSimulator:
         )
         return payload
 
+    def inject_alarm(
+        self,
+        code,
+        status: int = alarms.ALARM_STATUS_ACTIVE,
+        module_id: Optional[str] = None,
+        message: Optional[str] = None,
+    ) -> dict:
+        """模拟车端上报一条 alarm/notify（真实下行 + 本地即时处理）.
+
+        消息真实发布到 alarm/notify 主题（topic_prefix 前缀），车端/真实云端可收到；
+        同时进程内直接调用 _handle_alarm 使模拟器状态与 UI 即时反映（本地 broker
+        不回环发送者自身消息，故不依赖自环）。
+        """
+        payload = alarms.make_alarm(
+            code, status=status, cart_id=self.cart_id,
+            module_id=module_id, message=message,
+        )
+        self.client.publish(Topics.ALARM_NOTIFY, payload, qos=1)
+        self._log("TX", Topics.ALARM_NOTIFY, payload)
+        # 本地轻量 broker 不回环发送者自己的消息（_route_message 跳过 sender），
+        # 故注入后进程内直接处理，保证模拟器状态/UI 立即反映注入结果；
+        # 消息仍真实下行到 broker，车端与真实云端可正常收到。
+        self._handle_alarm(payload)
+        logger.info(
+            f"→ 注入模拟告警: code={payload['code']} status={payload.get('status')} "
+            f"({payload.get('message')})"
+        )
+        return payload
+
     # ------------------------------------------------------------------
     # 上行：topic handler
     # ------------------------------------------------------------------
@@ -425,7 +519,27 @@ class CloudSimulator:
                     elif status == AckStatus.FAILED:
                         t.state = "FAILED"
                         t.final_status = err_code or "ACK_FAILED"
-            logger.info(f"← ACK order  status={status}  task={tid}  err={err_code}")
+            # error_code 语义化：拒单场景推送到告警历史
+            ed = order_errors.describe_ack_error(err_code)
+            if ed["raw"]:
+                logger.warning(
+                    f"← ACK order 拒绝: task={tid} err={err_code} -> {ed['cn']} "
+                    f"(retryable={ed['retryable']})"
+                )
+                with self._lock:
+                    t = self._tasks.get(tid)
+                    if t:
+                        t.error_summary = ed["cn"]
+                        if not t.final_status:
+                            t.final_status = ed["raw"]
+                self._push_order_alarm(
+                    code=f"ACK_{ed['raw']}",
+                    semantic=f"订单被拒：{ed['cn']}",
+                    level=ed["level"], level_value=ed["level_value"],
+                    message=f"task={tid} ack_status={status} error_code={err_code}",
+                )
+            else:
+                logger.info(f"← ACK order  status={status}  task={tid}  err={err_code}")
 
         elif ack_topic == Topics.CMD_QUERY:
             qr = parsed.get("query_result")
@@ -433,7 +547,11 @@ class CloudSimulator:
 
         elif ack_topic == Topics.CMD_CANCEL:
             cr = parsed.get("cancel_results", [])
-            logger.info(f"← ACK cancel  task={tid}  results={cr}")
+            cr_cn = ", ".join(
+                f"{r.get('action_id', '?')}={order_errors.cancel_result_cn(r.get('result'))}"
+                for r in cr
+            ) or str(cr)
+            logger.info(f"← ACK cancel  task={tid}  results={cr_cn}")
             if tid:
                 with self._lock:
                     t = self._tasks.get(tid)
@@ -466,6 +584,7 @@ class CloudSimulator:
         ver = parsed["event_version"]
         actions = parsed["actions"]
         order_id = parsed.get("order_id", "")
+        abnormal: list = []   # [(action_dict, describe_result)]，锁外推告警用
 
         with self._lock:
             t = self._tasks.get(tid)
@@ -477,9 +596,11 @@ class CloudSimulator:
                 self._tasks[tid] = t
             t.event_version = ver
 
+            # 状态判断兼容数值(6)与字符串("FAILED")两种上报格式
+            st_names = [order_errors.normalize_action_status(a.get("status")) for a in actions]
             all_final = all(a.get("is_final") for a in actions)
-            any_failed = any(a.get("status") == ActionStatus.FAILED for a in actions)
-            all_cancelled = all(a.get("status") == ActionStatus.CANCELLED for a in actions)
+            any_failed = any(s == "FAILED" for s in st_names)
+            all_cancelled = all(s == "CANCELLED" for s in st_names)
 
             if all_cancelled:
                 t.state = "CANCELLED"
@@ -490,9 +611,19 @@ class CloudSimulator:
             else:
                 t.state = "EXECUTING"
 
-            t.last_event = ", ".join(
-                f"{a['action_id']}={a['status']}({a.get('success_qty', 0)}/{a.get('requested_qty', 0)})"
-                for a in actions
+            # 逐动作语义化解析，收集异常
+            parts = []
+            for a in actions:
+                d = order_errors.describe_action(a.get("status"), a.get("error_code"))
+                parts.append(
+                    f"{a.get('action_id')}={d['cn']}"
+                    f"({a.get('success_qty', 0)}/{a.get('requested_qty', 0)})"
+                )
+                if d["abnormal"]:
+                    abnormal.append((a, d))
+            t.last_event = ", ".join(parts)
+            t.error_summary = "; ".join(
+                f"{a.get('action_id')} {d['summary']}" for a, d in abnormal
             )
 
             # 查询响应：带 query_msg_id，额外记录便于对账
@@ -504,6 +635,23 @@ class CloudSimulator:
             f"← task/event  task={tid} v={ver}  state={t.state}/{t.final_status}  "
             f"{len(actions)} actions"
         )
+
+        # 锁外：动作异常语义化日志 + 推送到告警历史
+        for a, d in abnormal:
+            aid = a.get("action_id")
+            logger.warning(
+                f"  ⚠ 动作异常: {aid} {d['summary']} "
+                f"(status={a.get('status')} error_code={a.get('error_code')!r})"
+            )
+            self._push_order_alarm(
+                code=f"ORDER_ACT_{aid}",
+                semantic=f"动作 {aid} {d['summary']}",
+                level=d["level"], level_value=d["level_value"],
+                message=(
+                    f"task={tid} action={aid} status={a.get('status')} "
+                    f"error_code={a.get('error_code')!r}"
+                ),
+            )
 
         if self.on_task_event:
             self.on_task_event(parsed)
@@ -532,7 +680,7 @@ class CloudSimulator:
     def _on_other(self, topic_suffix: str, payload: dict) -> None:
         self._log("RX", topic_suffix, payload)
         if topic_suffix == Topics.ALARM_NOTIFY:
-            logger.warning(f"← 告警: {payload}")
+            self._handle_alarm(payload)
         elif topic_suffix == Topics.OTA_STATUS:
             self._last_ota_status = payload
             logger.info(
@@ -542,6 +690,51 @@ class CloudSimulator:
             )
         elif topic_suffix == Topics.RFID_INVENTORY:
             logger.info(f"← RFID盘点: {len(payload.get('tags', []))} 个标签")
+
+    def _handle_alarm(self, payload: dict) -> None:
+        """处理 alarm/notify：按 code 解析语义，维护活跃/历史，支持 CLEARED 恢复匹配."""
+        enriched = alarms.enrich_alarm(payload)
+        code = str(enriched.get("code", ""))
+        status = enriched.get("status")
+        sem = enriched.get("semantic", code)
+        st_name = enriched.get("status_name", str(status))
+        with self._lock:
+            self._alarm_history.append(enriched)
+            if status == alarms.ALARM_STATUS_CLEARED:
+                # 恢复上报：解除同 code 的活跃告警
+                if code in self._active_alarms:
+                    del self._active_alarms[code]
+                logger.warning(f"← 告警恢复: code={code} {sem}")
+            else:
+                # ACTIVE（含未知状态）：记录/刷新为活跃
+                self._active_alarms[code] = enriched
+                lvl = enriched.get("level", "?")
+                logger.warning(f"← 告警触发: code={code} {sem} level={lvl} status={st_name}")
+
+    def _push_order_alarm(self, code: str, semantic: str, level: str,
+                          level_value: int, message: str = "") -> None:
+        """把订单异常事件（ack 拒绝 / 动作失败）记入告警历史.
+
+        订单异常是瞬时事件，不进入 active 活跃列表（无 CLEARED 恢复概念），
+        仅在「🚨 告警」卡片的历史流水里留痕，带 source=order 标记便于 UI 区分。
+        """
+        ts = int(time.time() * 1000)
+        entry = {
+            "msg_id": f"order-{ts}-{code}",
+            "timestamp": ts,
+            "code": code,
+            "level": level,
+            "status": 0,
+            "status_name": "ACTIVE",
+            "module_id": "order_system",
+            "message": message,
+            "semantic": semantic,
+            "level_value": level_value,
+            "protection": False,
+            "source": "order",
+        }
+        with self._lock:
+            self._alarm_history.append(entry)
 
     # ------------------------------------------------------------------
     # 查询接口（供 Web UI / CLI / 测试）
@@ -584,6 +777,20 @@ class CloudSimulator:
     def get_ota_base_url(self) -> Optional[str]:
         """OTA HTTP 文件服务器的车端访问 base_url（未启动则 None）."""
         return self._ota_base_url
+
+    def list_alarm_codes(self) -> list[dict]:
+        """BMS 告警码表（供 UI 下拉展示），按 code 升序."""
+        return alarms.list_alarm_codes()
+
+    def get_active_alarms(self) -> list[dict]:
+        """当前未恢复的活跃告警（按 code 去重，最新一条）."""
+        with self._lock:
+            return [dict(v) for v in self._active_alarms.values()]
+
+    def get_alarm_history(self, limit: int = 100) -> list[dict]:
+        """告警历史流水（含触发与恢复），最近 limit 条."""
+        with self._lock:
+            return [dict(v) for v in list(self._alarm_history)[-limit:]]
 
     def get_topic_prefix(self) -> str:
         """当前生效的 MQTT 主题前缀（便于 UI / 日志展示）."""

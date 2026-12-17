@@ -139,6 +139,34 @@ def make_device_control(
     return msg
 
 
+def make_sim_control(
+    target: str,
+    module_id: str,
+    command: int,
+    enable: bool,
+    hold_sec: Optional[int] = None,
+    operator_id: str = "cloud_admin",
+) -> dict:
+    """构造模拟控制下行消息（cmd/device，方案 A）.
+
+    车端 sim_control_node 订阅后按数值 command 过滤（5=SIM_FAULT / 6=SIM_ALARM），
+    动态 set_parameter 改下游 sim_* 开关。与 make_device_control 并存：现有字符串
+    命令不变，新增数值命令走此构造器；老版本车端不识别的数值 command 会被忽略。
+    """
+    m: dict = {
+        "msg_id": _msg_id(),
+        "timestamp": _ts(),
+        "operator_id": operator_id,
+        "target": target,
+        "module_id": module_id,
+        "command": command,
+        "enable": enable,
+    }
+    if hold_sec is not None:
+        m["hold_sec"] = hold_sec
+    return m
+
+
 def make_enter_remote(
     control_session_id: str,
     auth_ref: str,

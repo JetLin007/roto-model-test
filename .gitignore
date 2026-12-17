@@ -26,5 +26,8 @@ Thumbs.db
 *.log
 
 # OTA 升级包：大体积二进制产物（~255MB/个），不纳入版本控制；
-# manifest.json 与公钥仍提交，tar.gz 由构建/发布流程生成或单独获取
+# 私钥绝不入库；manifest 由构建/发布流程生成，不纳入版本控制；
+# 仅公钥 ed25519_pub.pem 纳入版本控制
 cloud_simulator/ota-packages/*.tar.gz
+cloud_simulator/ota-packages/manifest*.json
+cloud_simulator/ota-packages/*_priv.pem
