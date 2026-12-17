@@ -139,32 +139,62 @@ def make_device_control(
     return msg
 
 
-def make_sim_control(
-    target: str,
-    module_id: str,
-    command: int,
-    enable: bool,
-    hold_sec: Optional[int] = None,
+# ---------------------------------------------------------------------------
+# 2.2.6  自定义语音播报   cmd/voice
+# 车端 bridge 订阅后转 ROS /voice_play（robot_msgs），driver_audio 节点播放；
+# 云端只下发文本与可选参数，播报优先级由车端节点内裁决（防撞告警最高）。
+# ---------------------------------------------------------------------------
+
+def make_voice_play(
+    text: str,
+    volume: Optional[int] = None,
+    priority: Optional[str] = None,
+    speaker: Optional[int] = None,
     operator_id: str = "cloud_admin",
 ) -> dict:
-    """构造模拟控制下行消息（cmd/device，方案 A）.
+    """构造语音播报下行消息（cmd/voice）.
 
-    车端 sim_control_node 订阅后按数值 command 过滤（5=SIM_FAULT / 6=SIM_ALARM），
-    动态 set_parameter 改下游 sim_* 开关。与 make_device_control 并存：现有字符串
-    命令不变，新增数值命令走此构造器；老版本车端不识别的数值 command 会被忽略。
+    text:     要播报的文本内容（必填，车端 TTS 合成）
+    volume:   可选音量 0-10，None 表示用车端默认
+    priority: 可选优先级 NORMAL / HIGH，None 表示默认；防撞等安全优先级由车端安全节点接管
+    speaker:  可选发音人编号（BY-E001 [m*]: 3晓玲/51尹小坚/52易小强/53田蓓蓓/54唐老鸭/55小燕子），None 表示车端默认
     """
-    m: dict = {
+    msg: dict = {
         "msg_id": _msg_id(),
         "timestamp": _ts(),
         "operator_id": operator_id,
-        "target": target,
-        "module_id": module_id,
-        "command": command,
-        "enable": enable,
+        "text": text,
     }
-    if hold_sec is not None:
-        m["hold_sec"] = hold_sec
-    return m
+    if volume is not None:
+        msg["volume"] = volume
+    if priority is not None:
+        msg["priority"] = priority
+    if speaker is not None:
+        msg["speaker"] = speaker
+    return msg
+
+
+def make_sim_alarm(
+    enable: bool,
+    operator_id: str = "cloud_admin",
+) -> dict:
+    """构造模拟告警开/关下行消息（cmd/device）.
+
+    对齐车端 DeviceCommand.msg：command=5 开启 / command=6 关闭。
+    车端 sim_alarm_control_node 订阅 /device/command，按 command 数值切换
+    sim_bms_burst 与 sim_alarm_enabled；开/关靠 command 本身区分，不携带 enable
+    字段（bridge 的 DeviceCommand 消息无此字段，会被丢弃）。
+    """
+    from .protocol_constants import CMD_SIM_ALARM_ON, CMD_SIM_ALARM_OFF
+    command = CMD_SIM_ALARM_ON if enable else CMD_SIM_ALARM_OFF
+    return {
+        "msg_id": _msg_id(),
+        "timestamp": _ts(),
+        "operator_id": operator_id,
+        "target": "SIMULATOR",
+        "module_id": "ALL",
+        "command": command,
+    }
 
 
 def make_enter_remote(

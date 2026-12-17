@@ -301,38 +301,26 @@ class CloudSimulator:
         self._record_device_cmd(payload)
         return payload
 
-    # --- 模拟控制（方案 A：cmd/device 数值 command，车端 sim_control_node 消费）---
+    # --- 模拟告警控制（cmd/device 数值 command，车端 sim_alarm_control_node 消费）---
 
-    def set_sim_control(
-        self,
-        command: int,
-        module_id: str = "ALL",
-        enable: bool = True,
-        hold_sec: Optional[int] = None,
-    ) -> dict:
-        """下发一条模拟控制命令到 cmd/device.
+    def set_sim_alarm(self, enable: bool) -> dict:
+        """下发模拟告警开/关到 cmd/device（单发一条）.
 
-        command: 5=CMD_SIM_FAULT(外设/订单故障)  6=CMD_SIM_ALARM(周期告警)
-        module_id: 具体模块(ORDER_TASK/BMS_*) 或 "ALL" 表示该类全开/全关
-        enable: True 开启注入 / False 解除并恢复
+        对齐车端 DeviceCommand.msg：enable=True 发 command=5(SIM_ALARM_ON)，
+        enable=False 发 command=6(SIM_ALARM_OFF)。开/关靠 command 本身区分，
+        不携带 enable 字段（bridge 的 DeviceCommand 消息无此字段，会被丢弃）。
         """
-        payload = msg.make_sim_control("SIMULATOR", module_id, command, enable, hold_sec)
+        self._sim_enabled = enable
+        payload = msg.make_sim_alarm(enable)
         self.client.publish(Topics.CMD_DEVICE, payload)
         self._log("TX", Topics.CMD_DEVICE, payload)
         self._record_device_cmd(payload)
-        logger.info(
-            f"→ 模拟控制: command={command} module={module_id} "
-            f"enable={enable} hold={hold_sec}"
-        )
+        logger.info(f"→ 模拟告警: {'开启(ON, cmd=5)' if enable else '关闭(OFF, cmd=6)'}")
         return payload
 
     def sim_switch_all(self, enable: bool) -> list[dict]:
-        """一键全开/全关所有模拟项：发 SIM_FAULT(5) + SIM_ALARM(6) 两条, module=ALL."""
-        from .protocol_constants import CMD_SIM_FAULT, CMD_SIM_ALARM
-        return [
-            self.set_sim_control(CMD_SIM_FAULT, "ALL", enable),
-            self.set_sim_control(CMD_SIM_ALARM, "ALL", enable),
-        ]
+        """一键开/关模拟告警：单发一条 command=5 或 6（对齐车端协议，不再连发两条）."""
+        return [self.set_sim_alarm(enable)]
 
     def sim_toggle(self) -> bool:
         """翻转模拟异常总开关（乐观状态），返回新状态；同时下发全开/全关命令."""
@@ -343,6 +331,29 @@ class CloudSimulator:
 
     def get_sim_enabled(self) -> bool:
         return self._sim_enabled
+
+    # --- 自定义语音播报（cmd/voice，车端 bridge 转 ROS /voice_play）---
+
+    def send_voice(
+        self,
+        text: str,
+        volume: Optional[int] = None,
+        priority: Optional[str] = None,
+        speaker: Optional[str] = None,
+    ) -> dict:
+        """下发自定义语音播报内容到 cmd/voice.
+
+        text: 要播报的文本（必填，非空）
+        车端 bridge 订阅 cmd/voice 后转 robot_msgs 发到 /voice_play，由 driver_audio 播放。
+        """
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("语音内容不能为空")
+        payload = msg.make_voice_play(text, volume=volume, priority=priority, speaker=speaker)
+        self.client.publish(Topics.CMD_VOICE, payload)
+        self._log("TX", Topics.CMD_VOICE, payload)
+        logger.info(f"→ 语音播报: priority={priority} volume={volume} text={text[:40]!r}")
+        return payload
 
     # --- 设备指令记录 / 远控状态机（供 Web UI 观测闭环）---
 

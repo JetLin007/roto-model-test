@@ -21,6 +21,7 @@ class Topics:
     CMD_QUERY       = "cmd/query"
     CMD_MOTION      = "cmd/motion"        # QoS 0，速度帧
     CMD_DEVICE      = "cmd/device"
+    CMD_VOICE       = "cmd/voice"       # 云端自定义语音播报下发（车端 bridge 转 ROS /voice_play）
     CONFIG_UPDATE   = "config/update"
     TIME_SYNC_RESP  = "cmd/time_sync_resp"
     OTA_APP_VER     = "ota/app/version"
@@ -54,6 +55,7 @@ TOPIC_QOS = {
     Topics.CMD_QUERY: 1,
     Topics.CMD_MOTION: 0,
     Topics.CMD_DEVICE: 1,
+    Topics.CMD_VOICE: 1,
     Topics.CONFIG_UPDATE: 1,
     Topics.TIME_SYNC_RESP: 1,
     Topics.OTA_APP_VER: 1,
@@ -166,10 +168,11 @@ class DeviceCommand(str, Enum):
     EXIT_REMOTE     = "EXIT_REMOTE"
 
 
-# 模拟控制命令（cmd/device.command，数值型，车端 sim_control_node 消费）
+# 模拟控制命令（cmd/device.command，数值型，车端 sim_alarm_control_node 消费）
 # 与 DeviceCommand 字符串枚举并存：现有字符串命令不变，新增数值命令
-CMD_SIM_FAULT = 5   # 模拟外设/订单故障开关（module_id: ORDER_TASK / ALL ...）
-CMD_SIM_ALARM = 6   # 模拟周期告警开关（module_id: BMS_* / ALL ...）
+# 对齐车端 DeviceCommand.msg：5=SIM_ALARM_ON / 6=SIM_ALARM_OFF，开/关靠 command 本身，无 enable 字段
+CMD_SIM_ALARM_ON  = 5   # 开启模拟告警（BMS 告警 burst + sim_alarm_enabled）
+CMD_SIM_ALARM_OFF = 6   # 关闭模拟告警
 
 
 # ---------------------------------------------------------------------------

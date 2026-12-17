@@ -83,11 +83,43 @@ _PAGE = r"""
     <button onclick="sendCmd('chassis-ota')">🛠️ 底盘 OTA</button>
 
     <h2>模拟异常控制</h2>
-    <button id="sim_toggle_btn" class="warn" onclick="simToggle()" style="width:100%;">⏳ 加载中...</button>
+    <div style="display:flex;gap:4px;margin-bottom:4px;">
+      <button id="sim_on_btn" class="danger" onclick="simOn()" style="flex:1;">🔴 开启</button>
+      <button id="sim_off_btn" class="warn" onclick="simOff()" style="flex:1;">⚪ 关闭</button>
+    </div>
+    <div id="sim_status" style="font-size:11px;color:#64748b;margin-top:4px;line-height:1.5;">
+      下发 cmd/device → 车端 sim_alarm_control_node：<br>
+      开 → cmd=5 (SIM_ALARM_ON) BMS 告警全量注入<br>
+      关 → cmd=6 (SIM_ALARM_OFF) 全部解除并恢复<br>
+      当前状态：<span id="sim_state_text">--</span>
+    </div>
+
+    <h2>语音播报</h2>
+    <textarea id="voice_text" rows="2" placeholder="输入要播报的自定义语音内容…" style="width:100%;padding:5px;margin:2px 0 4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:12px;resize:vertical;"></textarea>
+    <div style="display:flex;gap:4px;margin-bottom:4px;">
+      <select id="voice_priority" style="flex:1;padding:4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;" title="优先级">
+        <option value="">优先级默认</option>
+        <option value="NORMAL">NORMAL</option>
+        <option value="HIGH">HIGH</option>
+      </select>
+      <select id="voice_volume" style="flex:1;padding:4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;" title="音量 0-10">
+        <option value="">音量默认</option>
+        <option value="5">5</option><option value="6">6</option><option value="7">7</option>
+        <option value="8" selected>8</option><option value="9">9</option><option value="10">10</option>
+      </select>
+    </div>
+    <select id="voice_speaker" style="width:100%;padding:4px;margin-bottom:4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:11px;" title="发音人（BY-E001 [m*]）">
+      <option value="">发音人默认</option>
+      <option value="3">晓玲（女声）</option>
+      <option value="51">尹小坚（男声）</option>
+      <option value="52">易小强（男声）</option>
+      <option value="53">田蓓蓓（女声）</option>
+      <option value="54">唐老鸭（效果器）</option>
+      <option value="55">小燕子（女童声）</option>
+    </select>
+    <button onclick="sendVoice()" style="width:100%;">🔊 下发语音播报</button>
     <div style="font-size:11px;color:#64748b;margin-top:4px;line-height:1.5;">
-      一键下发 cmd/device → 车端 sim_control_node：<br>
-      开 → BMS告警 / 订单异常 / 自检告警 全注入<br>
-      关 → 全部解除并恢复
+      下发 cmd/voice → 车端 bridge 转 ROS /voice_play → driver_audio 播放
     </div>
   </nav>
 
@@ -241,9 +273,13 @@ async function sendCmd(cmd) {
   if (j.topic) append('TX', j.topic, j.payload || {});
 }
 
-async function simToggle() {
-  // 一键全开/全关：后端下发 cmd/device(command 5+6)，命令流水由 poll 自动带回
-  await fetch('/api/cmd/sim-toggle', {method:'POST'});
+async function simOn() {
+  // 开启模拟告警：单发 cmd/device(command=5 SIM_ALARM_ON)，命令流水由 poll 自动带回
+  await fetch('/api/cmd/sim-on', {method:'POST'});
+}
+async function simOff() {
+  // 关闭模拟告警：单发 cmd/device(command=6 SIM_ALARM_OFF)，命令流水由 poll 自动带回
+  await fetch('/api/cmd/sim-off', {method:'POST'});
 }
 
 async function sendAppOta() {
@@ -256,6 +292,28 @@ async function sendAppOta() {
   append('TX', j.topic, j.payload || {});
 }
 
+async function sendVoice() {
+  const ta = document.getElementById('voice_text');
+  const text = (ta.value || '').trim();
+  if (!text) { alert('请输入语音内容'); return; }
+  const volume = document.getElementById('voice_volume').value;
+  const priority = document.getElementById('voice_priority').value;
+  const speaker = document.getElementById('voice_speaker').value;
+  const body = { text };
+  if (volume) body.volume = parseInt(volume, 10);
+  if (priority) body.priority = priority;
+  if (speaker) body.speaker = parseInt(speaker, 10);
+  const r = await fetch('/api/cmd/voice', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (j.error) { alert('语音下发失败: ' + j.error); return; }
+  append('TX', j.topic, j.payload || {});
+  ta.value = '';
+}
+
 async function poll() {
   if (!_catalogLoaded) { _catalogLoaded = true; loadCatalog(); }
   try {
@@ -265,16 +323,18 @@ async function poll() {
     if (j.connected) { cs.innerHTML='<span class="dot" style="background:#22c55e"></span>已连接'; cs.className='ok'; }
     else { cs.innerHTML='<span class="dot" style="background:#ef4444"></span>未连接'; cs.className='err'; }
 
-    // 模拟异常总开关状态（一键全开/全关，下发 cmd/device 到车端）
-    const simBtn = document.getElementById('sim_toggle_btn');
-    if (simBtn) {
-      if (j.sim_enabled) {
-        simBtn.textContent = '🔴 模拟异常：开启（点击关闭）';
-        simBtn.className = 'danger';
-      } else {
-        simBtn.textContent = '⚪ 模拟异常：关闭（点击开启）';
-        simBtn.className = 'warn';
-      }
+    // 模拟告警开关状态（两个独立按钮，下发 cmd/device 到车端）
+    const simStateText = document.getElementById('sim_state_text');
+    const simOnBtn = document.getElementById('sim_on_btn');
+    const simOffBtn = document.getElementById('sim_off_btn');
+    if (j.sim_enabled) {
+      if (simStateText) simStateText.innerHTML = '<span style="color:#ef4444;">开启中</span>';
+      if (simOnBtn) simOnBtn.style.outline = '2px solid #ef4444';
+      if (simOffBtn) simOffBtn.style.outline = 'none';
+    } else {
+      if (simStateText) simStateText.innerHTML = '<span style="color:#94a3b8;">已关闭</span>';
+      if (simOffBtn) simOffBtn.style.outline = '2px solid #f59e0b';
+      if (simOnBtn) simOnBtn.style.outline = 'none';
     }
 
     if (j.state_report) {
@@ -534,6 +594,26 @@ def run_web(sim: CloudSimulator, port: int = 8080,
         if name == "sim-toggle":
             enabled = sim.sim_toggle()
             return jsonify({"sim_enabled": enabled, "topic": "cmd/device"})
+
+        if name == "sim-on":
+            sim.set_sim_alarm(True)
+            return jsonify({"sim_enabled": True, "topic": "cmd/device"})
+
+        if name == "sim-off":
+            sim.set_sim_alarm(False)
+            return jsonify({"sim_enabled": False, "topic": "cmd/device"})
+
+        if name == "voice":
+            data = request.get_json(silent=True) or {}
+            text = data.get("text")
+            volume = data.get("volume")
+            priority = data.get("priority")
+            speaker = data.get("speaker")
+            try:
+                p = sim.send_voice(text, volume=volume, priority=priority, speaker=speaker)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            return jsonify({"topic": "cmd/voice", "payload": p})
 
         if name == "config":
             p = sim.send_config(
