@@ -2,29 +2,29 @@
   "package": "roto-cart",
   "version": "1.0.1",
   "revision": "036f0bc9fcd1c2b47fd021ab47ebe0e6f65a2d1b",
-  "created_at": "2026-12-16T03:00:27Z",
+  "created_at": "2026-12-16T04:47:53Z",
   "packaged_from": "container:roto-builder",
   "tarball": {
     "path": "/opt/roto_ws/data/ota/cache/roto-cart-v1.0.1.tar.gz",
-    "sha256": "14d681afe3352c42302ed1b32f3ae3b9e7e405cb11ae56b0bf677306c59ad0bc",
-    "signature_base64": "v7JOXLlHT8smvq/7EjDSU4YoEW/TUOfV/0iVYwh7ZKxAVWv5Vn5Qn9w7xNixaf56U0VEdroIkLebuaB3qsJiAg==",
-    "size_bytes": 267219796,
+    "sha256": "b3068fd0c74812c6ffcb921bbfa66bfab1b9bbf43e377dca6d7baa7f6f725da1",
+    "signature_base64": "4MocuffNYJwG5wZOjVbIrDp0S2sDsIGnVXpVuQ1z/CW0URBarX+iSsbRtxgkAV5XzmYAGwdbTWJKcz+6SXo2Bw==",
+    "size_bytes": 267499777,
     "ed25519_pubkey_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGgSBPfGMUhtaKrhuGAiKRpiXpnnJVxivc6rcGHns5Fg=\n-----END PUBLIC KEY-----\n"
   },
   "oci_labels": {
     "org.opencontainers.image.revision": "036f0bc9fcd1c2b47fd021ab47ebe0e6f65a2d1b",
     "org.opencontainers.image.version": "1.0.1",
-    "org.opencontainers.image.created": "2026-12-16T03:00:27Z"
+    "org.opencontainers.image.created": "2026-12-16T04:47:53Z"
   },
   "mqtt_payload": {
-  "msg_id": "uuid-1797390091-23216",
-  "timestamp": 1797390091000,
+  "msg_id": "uuid-1797396533-16093",
+  "timestamp": 1797396533000,
   "ota_task_id": "task-20261216-1.0.1",
   "target_module": "APP",
   "target_version": "1.0.1",
   "image_url": "http://<cloud-registry>/roto-cart-v1.0.1.tar.gz",
-  "sha256": "14d681afe3352c42302ed1b32f3ae3b9e7e405cb11ae56b0bf677306c59ad0bc",
-  "signature": "v7JOXLlHT8smvq/7EjDSU4YoEW/TUOfV/0iVYwh7ZKxAVWv5Vn5Qn9w7xNixaf56U0VEdroIkLebuaB3qsJiAg==",
+  "sha256": "b3068fd0c74812c6ffcb921bbfa66bfab1b9bbf43e377dca6d7baa7f6f725da1",
+  "signature": "4MocuffNYJwG5wZOjVbIrDp0S2sDsIGnVXpVuQ1z/CW0URBarX+iSsbRtxgkAV5XzmYAGwdbTWJKcz+6SXo2Bw==",
   "delivery": "tar",
   "min_battery_soc": 20
 },

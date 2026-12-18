@@ -104,7 +104,7 @@ _PAGE = r"""<!DOCTYPE html>
   <div class="card" style="grid-column: span 2;">
     <h2>任务事件时间线 local/task/event</h2>
     <table>
-      <thead><tr><th>时间</th><th>task_id</th><th>action_id</th><th>status</th><th>取餐码</th><th>message</th></tr></thead>
+      <thead><tr><th>时间</th><th>task_id</th><th>action_id</th><th>status</th><th>进度</th><th>取餐码</th></tr></thead>
       <tbody id="task_tbody"><tr><td colspan="6" class="empty">暂无任务事件</td></tr></tbody>
     </table>
   </div>
@@ -122,8 +122,9 @@ let pollErr = 0;
 function fmtTs(ms){ if(!ms) return '—'; const d=new Date(ms); return d.toTimeString().slice(0,8); }
 function esc(s){ return String(s??'').replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function pill(status){
-  const map={MAKING:'#f59e0b',PRODUCED:'#10b981',PICKED_UP:'#3b82f6',FAILED:'#ef4444',CANCELLED:'#64748b',
-             EXECUTING:'#f59e0b',QUEUED:'#64748b'};
+  const map={QUEUED:'#64748b',EXECUTING:'#f59e0b',MAKING:'#f59e0b',
+             PRODUCED:'#10b981',UNLOCKED:'#3b82f6',DOOR_CLOSED:'#0ea5e9',
+             PICKED_UP:'#8b5cf6',FAILED:'#ef4444',CANCELLED:'#64748b',EXPIRED:'#64748b'};
   const c = map[status] || '#64748b';
   return `<span class="pill" style="background:${c};color:#0b1220">${esc(status)}</span>`;
 }
