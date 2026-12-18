@@ -206,14 +206,42 @@ def run_interactive(sim: CloudSimulator) -> None:
 # main
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# 云端 Broker 默认凭据（来自后台开发人员）
+# 如需本地调试切换到公共 broker，CLI 覆盖即可：
+#   python -m cloud_simulator.main --broker broker.emqx.io --username "" --password ""
+# 环境变量也可覆盖（优先级：CLI > ENV > DEFAULT）
+# ---------------------------------------------------------------------------
+_DEFAULT_BROKER      = "jhmqtt1.jhwangluo.com"
+_DEFAULT_PORT        = 1883
+_DEFAULT_CART_ID     = "MC-TEST-001"
+_DEFAULT_USERNAME    = "MC-TEST-001"
+_DEFAULT_PASSWORD    = "29bc1a8bbf2d5c77d9fa9a02a58dfa51"  # 仅开发测试用，生产应从密钥管理服务获取
+
+
+def _env_or_default(key: str, default: str | None) -> str | None:
+    """环境变量优先，其次默认值。"""
+    import os
+    v = os.environ.get(key)
+    return v if v else default
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="移动售卖车云端模拟器 (协议 v1.3)")
-    parser.add_argument("--broker", default="broker.emqx.io",
-                        help="MQTT Broker 地址（默认公共测试 Broker）")
-    parser.add_argument("--port", type=int, default=1883)
-    parser.add_argument("--cart-id", default="cart-0000001")
-    parser.add_argument("--username", default=None)
-    parser.add_argument("--password", default=None)
+    parser.add_argument("--broker",
+                        default=_env_or_default("CLOUD_MQTT_BROKER", _DEFAULT_BROKER),
+                        help=f"MQTT Broker 地址（默认 {_DEFAULT_BROKER}；可由环境变量 CLOUD_MQTT_BROKER 覆盖）")
+    parser.add_argument("--port", type=int,
+                        default=int(_env_or_default("CLOUD_MQTT_PORT", str(_DEFAULT_PORT)) or _DEFAULT_PORT))
+    parser.add_argument("--cart-id",
+                        default=_env_or_default("CLOUD_MQTT_CART_ID", _DEFAULT_CART_ID),
+                        help=f"车端 cart_id（默认 {_DEFAULT_CART_ID}，对应订阅主题 cart/{_DEFAULT_CART_ID}/#）")
+    parser.add_argument("--username",
+                        default=_env_or_default("CLOUD_MQTT_USERNAME", _DEFAULT_USERNAME),
+                        help=f"MQTT 鉴权用户名（默认 {_DEFAULT_USERNAME}；留空关闭鉴权）")
+    parser.add_argument("--password",
+                        default=_env_or_default("CLOUD_MQTT_PASSWORD", _DEFAULT_PASSWORD),
+                        help="MQTT 鉴权密码（默认读取内置凭据；留空关闭鉴权）")
     parser.add_argument("--tls", action="store_true")
     parser.add_argument("--run-once", action="store_true",
                         help="只跑一次完整订单场景然后退出")
