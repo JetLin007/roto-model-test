@@ -145,6 +145,18 @@ _PAGE = r"""
       暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>
     </div>
 
+    <h2>🏷 RFID 盘点记录（rfid/inventory ↔ 柜门盘点）</h2>
+    <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:12px;">
+      <div id="rfid_latest_card" style="line-height:1.8;color:#64748b;">暂无盘点记录（等车端关门后上报 rfid/inventory）</div>
+      <div style="color:#94a3b8;margin:8px 0 4px;border-top:1px solid #1e293b;padding-top:6px;">最近历史（<span id="rfid_hist_count">0</span>）</div>
+      <table style="width:100%;font-size:11px;">
+        <thead><tr>
+          <th>时间</th><th>cabinet</th><th>task/action</th><th>txn</th><th>baseline</th><th>current</th><th>TAKEN</th><th>ADDED</th><th>verification</th>
+        </tr></thead>
+        <tbody id="rfid_hist_body"><tr><td colspan="9" style="color:#475569;">暂无历史</td></tr></tbody>
+      </table>
+    </div>
+
     <h2>🎙️ 语音库管理（voice/library ↔ cmd/voice_config）</h2>
     <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:12px;">
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
@@ -619,6 +631,135 @@ async function poll() {
       otaCard.innerHTML = `暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>`;
     }
 
+    // RFID 盘点记录：最新详情（表格化，完整展示所有 EPC，diff 置顶优先查看）
+    const rfidLatest = j.last_rfid_inventory;
+    const rfidCard = document.getElementById('rfid_latest_card');
+    // 轮询每秒 innerHTML 全量覆盖会破坏 <details open> 状态 → 先保存再恢复
+    const prevOpenDetails = Array.from(rfidCard.querySelectorAll('details[open]'))
+      .map(d => d.getAttribute('data-key') || d.querySelector('summary')?.textContent?.trim().slice(0, 16) || '');
+    if (rfidLatest) {
+      const baselines = rfidLatest.baseline_tags || [];
+      const currents = rfidLatest.current_tags || [];
+      const diffs = rfidLatest.diff_tags || [];
+      const takenList = diffs.filter(d => d.status === 'TAKEN');
+      const addedList = diffs.filter(d => d.status === 'ADDED');
+      const vres = rfidLatest.verification_result || '?';
+      const vresStyle = vres === 'MATCH' ? 'color:#22c55e'
+        : vres === 'PARTIAL_MATCH' ? 'color:#f59e0b'
+        : vres === 'MISMATCH' ? 'color:#ef4444' : 'color:#94a3b8';
+      const vresLabel = vres === 'MATCH' ? '✅ 完全匹配'
+        : vres === 'PARTIAL_MATCH' ? '⚠️ 部分匹配'
+        : vres === 'MISMATCH' ? '❌ 不匹配' : vres;
+      const ts = rfidLatest.timestamp ? new Date(rfidLatest.timestamp).toLocaleString() : '';
+
+      // 单行 EPC 行
+      const epcRow = (epc, idx, bg, fg) =>
+        `<tr style="background:${bg};"><td style="color:#475569;padding:1px 6px;text-align:right;width:32px;">${idx}</td>` +
+        `<td style="font-family:monospace;color:${fg};padding:1px 8px;letter-spacing:0.5px;">${epc}</td></tr>`;
+
+      // 生成一个小表格块
+      const epcTable = (items, headerColor, emptyHint) => {
+        if (!items.length) return `<span style="color:#475569;">${emptyHint||'（空）'}</span>`;
+        return `<table style="font-size:11px;border-collapse:collapse;width:100%;">` +
+          items.map((e, i) => epcRow(e, i + 1, 'transparent', headerColor)).join('') +
+          `</table>`;
+      };
+      const diffTable = (arr, status, emptyHint) => {
+        if (!arr.length) return `<span style="color:#475569;">${emptyHint||'无'}</span>`;
+        const bg = status === 'TAKEN' ? '#052e16' : '#450a0a';
+        const fg = status === 'TAKEN' ? '#86efac' : '#fca5a5';
+        return `<table style="font-size:11px;border-collapse:collapse;width:100%;">` +
+          arr.map((d, i) =>
+            `<tr style="background:${bg};border-bottom:1px solid #1e293b;">` +
+            `<td style="color:#475569;padding:1px 6px;text-align:right;width:32px;">${i+1}</td>` +
+            `<td style="font-family:monospace;color:${fg};padding:1px 8px;letter-spacing:0.5px;">${d.rfid_code}</td></tr>`
+          ).join('') + `</table>`;
+      };
+
+      rfidCard.innerHTML = `
+        <!-- 顶部元信息 -->
+        <div style="margin-bottom:6px;padding-bottom:6px;border-bottom:1px dashed #334155;">
+          <b style="color:#38bdf8;font-size:13px;">🏷 最新盘点</b>
+          <span style="color:#64748b;">${ts}</span>
+          <span style="margin-left:10px;"></span>cabinet=<code style="color:#a5b4fc;">${rfidLatest.cabinet_id||'?'}</code>
+          <span style="margin-left:6px;"></span>txn=<code style="color:#22d3ee;">${rfidLatest.transaction_id||'?'}</code>
+          <span style="margin-left:6px;"></span>task=<code style="color:#cbd5e1;">${rfidLatest.task_id||'?'}</code>
+          <span style="margin-left:6px;"></span>action=<code style="color:#cbd5e1;">${rfidLatest.action_id||'?'}</code>
+          <span style="margin-left:10px;"></span>verification=<b style="${vresStyle}">${vresLabel}</b>
+        </div>
+
+        <!-- 差异对比（最优先） -->
+        <details open data-key="diff" style="margin-bottom:8px;">
+          <summary style="cursor:pointer;color:#f87171;font-weight:bold;">
+            🔍 差异 diff_tags （共 ${diffs.length} 条 · TAKEN=${takenList.length} · ADDED=${addedList.length}）
+          </summary>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;">
+            <div>
+              <div style="color:#86efac;margin-bottom:3px;font-weight:bold;">🟢 TAKEN（取走 ${takenList.length}）</div>
+              ${diffTable(takenList, 'TAKEN', '无取走')}
+            </div>
+            <div>
+              <div style="color:#fca5a5;margin-bottom:3px;font-weight:bold;">🔴 ADDED（非授权 ${addedList.length}）</div>
+              ${diffTable(addedList, 'ADDED', '无异常')}
+            </div>
+          </div>
+        </details>
+
+        <!-- 完整标签库（可折叠） -->
+        <details data-key="baseline" style="margin-bottom:6px;">
+          <summary style="cursor:pointer;color:#60a5fa;">📋 baseline_tags（开门前 ${baselines.length} 张，点击展开）</summary>
+          <div style="margin-top:4px;max-height:280px;overflow-y:auto;">
+            ${epcTable(baselines, '#cbd5e1', 'baseline 为空')}
+          </div>
+        </details>
+        <details data-key="current" style="margin-bottom:6px;">
+          <summary style="cursor:pointer;color:#93c5fd;">📋 current_tags（关门后 ${currents.length} 张，点击展开）</summary>
+          <div style="margin-top:4px;max-height:280px;overflow-y:auto;">
+            ${epcTable(currents, '#93c5fd', 'current 为空')}
+          </div>
+        </details>
+      `;
+      // 恢复用户手动展开的 details 状态（避免每秒轮询 innerHTML 覆盖导致自动收起）
+      rfidCard.querySelectorAll('details').forEach(d => {
+        const key = d.getAttribute('data-key') || '';
+        if (prevOpenDetails.includes(key)) d.setAttribute('open', '');
+      });
+    } else {
+      rfidCard.innerHTML = '暂无盘点记录（等车端关门后上报 rfid/inventory）';
+    }
+
+    const rfidHist = j.rfid_history || [];
+    document.getElementById('rfid_hist_count').textContent = rfidHist.length;
+    const rfidHistBody = document.getElementById('rfid_hist_body');
+    if (rfidHist.length) {
+      rfidHistBody.innerHTML = rfidHist.slice().reverse().map(r => {
+        const diffs = r.diff_tags || [];
+        const taken = diffs.filter(d => d.status === 'TAKEN').length;
+        const added = diffs.filter(d => d.status === 'ADDED').length;
+        const vres = r.verification_result || '?';
+        const vresStyle = vres === 'MATCH' ? 'color:#22c55e'
+          : vres === 'PARTIAL_MATCH' ? 'color:#f59e0b'
+          : vres === 'MISMATCH' ? 'color:#ef4444' : 'color:#94a3b8';
+        const vresLabel = vres === 'MATCH' ? '✅'
+          : vres === 'PARTIAL_MATCH' ? '⚠️'
+          : vres === 'MISMATCH' ? '❌' : vres;
+        const ts = r.timestamp ? new Date(r.timestamp).toLocaleTimeString() : '';
+        return `<tr>
+          <td style="color:#94a3b8;">${ts}</td>
+          <td><code style="color:#a5b4fc;">${r.cabinet_id||'?'}</code></td>
+          <td>${r.task_id||'?'}/${r.action_id||'?'}</td>
+          <td><code style="color:#22d3ee;">${r.transaction_id||'?'}</code></td>
+          <td>${(r.baseline_tags||[]).length}</td>
+          <td>${(r.current_tags||[]).length}</td>
+          <td style="color:#86efac;">${taken}</td>
+          <td style="color:${added>0?'#fca5a5':'#64748b'};">${added}</td>
+          <td style="${vresStyle}">${vresLabel}</td>
+        </tr>`;
+      }).join('');
+    } else {
+      rfidHistBody.innerHTML = '<tr><td colspan="9" style="color:#475569;">暂无历史</td></tr>';
+    }
+
     // 告警：渲染活跃/历史（仅展示 RK 通过 MQTT 上报的告警，无手动注入入口）
     const active = j.active_alarms || [];
     document.getElementById('active_alarm_count').textContent = active.length;
@@ -744,6 +885,8 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             "sim_enabled": sim.get_sim_enabled(),
             "voice_library": sim.get_voice_library(),
             "last_voice_config_ack": sim.get_last_voice_config_ack(),
+            "last_rfid_inventory": sim.get_last_rfid_inventory(),
+            "rfid_history": sim.get_rfid_history(limit=50),
             "new_messages": msgs,
         })
 

@@ -123,6 +123,10 @@ class CloudSimulator:
         self._voice_library: Optional[dict] = None
         self._last_voice_config_ack: Optional[dict] = None
 
+        # RFID 盘点交易：车端 rfid/inventory 上行缓存（最近 N 条历史 + 最新一条）
+        self._rfid_inventories: deque[dict] = deque(maxlen=100)
+        self._last_rfid_inventory: Optional[dict] = None
+
         # 事件回调（供 Web UI / 测试脚本扩展）
         self.on_state_report: Optional[Callable[[dict], None]] = None
         self.on_task_event: Optional[Callable[[dict], None]] = None
@@ -138,7 +142,7 @@ class CloudSimulator:
         self.client.on(Topics.TASK_EVENT,     self._on_task_event)
         self.client.on(Topics.STATE_REPORT,   self._on_state_report)
         self.client.on(Topics.TIME_SYNC_REQ,  self._on_time_sync_req)
-        self.client.on(Topics.RFID_INVENTORY, self._on_other)
+        self.client.on(Topics.RFID_INVENTORY, self._on_rfid_inventory)
         self.client.on(Topics.ALARM_NOTIFY,   self._on_other)
         self.client.on(Topics.OTA_STATUS,     self._on_other)
         self.client.on(Topics.VOICE_LIBRARY,  self._on_voice_library)
@@ -744,6 +748,52 @@ class CloudSimulator:
             f"devices={len(devices)} items={len(items)}"
         )
 
+    def _on_rfid_inventory(self, topic_suffix: str, payload: dict) -> None:
+        """车端 rfid/inventory 盘点交易上报（协议 v1.3 §2.2.14）.
+
+        payload 必填字段：
+            msg_id, timestamp, task_id, action_id, transaction_id, cabinet_id,
+            baseline_tags, current_tags, diff_tags, verification_result
+        diff_tags[].rfid_code / diff_tags[].status (TAKEN / ADDED)
+        verification_result: MATCH / PARTIAL_MATCH / MISMATCH
+        """
+        self._log("RX", topic_suffix, payload)
+
+        baseline = payload.get("baseline_tags", []) or []
+        current = payload.get("current_tags", []) or []
+        diff_tags = payload.get("diff_tags", []) or []
+        taken = [d for d in diff_tags if d.get("status") == "TAKEN"]
+        added = [d for d in diff_tags if d.get("status") == "ADDED"]
+
+        # 语义化 verification_result
+        vres = payload.get("verification_result", "?")
+        vres_cn = {
+            "MATCH": "✅ 完全匹配",
+            "PARTIAL_MATCH": "⚠️ 部分匹配",
+            "MISMATCH": "❌ 不匹配",
+        }.get(vres, vres)
+
+        with self._lock:
+            self._last_rfid_inventory = payload
+            self._rfid_inventories.append(payload)
+
+        logger.info(
+            f"← RFID盘点: cabinet={payload.get('cabinet_id')} "
+            f"txn={payload.get('transaction_id')} task={payload.get('task_id')} "
+            f"action={payload.get('action_id')}  "
+            f"baseline={len(baseline)} current={len(current)} "
+            f"diff_taken={len(taken)} diff_added={len(added)}  "
+            f"verification={vres_cn}"
+        )
+        if taken:
+            logger.info(
+                f"  TAKEN: {', '.join(d.get('rfid_code','?') for d in taken)}"
+            )
+        if added:
+            logger.warning(
+                f"  ⚠ ADDED(非授权): {', '.join(d.get('rfid_code','?') for d in added)}"
+            )
+
     def _on_other(self, topic_suffix: str, payload: dict) -> None:
         self._log("RX", topic_suffix, payload)
         if topic_suffix == Topics.ALARM_NOTIFY:
@@ -755,8 +805,6 @@ class CloudSimulator:
                 f"stage={payload.get('stage')} progress={payload.get('progress')} "
                 f"result={payload.get('result')}"
             )
-        elif topic_suffix == Topics.RFID_INVENTORY:
-            logger.info(f"← RFID盘点: {len(payload.get('tags', []))} 个标签")
 
     def _handle_alarm(self, payload: dict) -> None:
         """处理 alarm/notify：按 code 解析语义，维护活跃/历史，支持 CLEARED 恢复匹配."""
@@ -852,6 +900,14 @@ class CloudSimulator:
     def get_ota_base_url(self) -> Optional[str]:
         """OTA HTTP 文件服务器的车端访问 base_url（未启动则 None）."""
         return self._ota_base_url
+
+    def get_last_rfid_inventory(self) -> Optional[dict]:
+        """最近一次车端 rfid/inventory 盘点交易上报（v1.3 §2.2.14），未收到则 None."""
+        return self._last_rfid_inventory
+
+    def get_rfid_history(self, limit: int = 50) -> list[dict]:
+        """RFID 盘点交易历史流水（最近 limit 条），按时间升序返回."""
+        return list(self._rfid_inventories)[-limit:]
 
     def list_alarm_codes(self) -> list[dict]:
         """BMS 告警码表（供 UI 下拉展示），按 code 升序."""
