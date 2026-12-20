@@ -22,6 +22,9 @@
 
     # 连真实 RK3588：只开 Kiosk 端
     python -m kiosk_simulator.main --role kiosk --broker 192.168.2.2
+
+
+    python -m kiosk_simulator.main --role kiosk --broker 192.168.2.2 --username roto --password roto2026 --web --web-host 0.0.0.0
 """
 
 from __future__ import annotations
