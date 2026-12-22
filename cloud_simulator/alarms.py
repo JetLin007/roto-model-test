@@ -31,7 +31,7 @@ ALARM_STATUS_NAME = {0: "ACTIVE", 1: "CLEARED"}
 #   category: BMS / CHASSIS / SIM（SIM 为联调模拟，真实硬件不会发）
 # ---------------------------------------------------------------------------
 ALARM_CODES: dict[str, dict] = {
-    # --- 1xxx — BMS 电池类 ---
+    # --- 1xxx — BMS 电池类（旧数字码，向后兼容保留） ---
     "1001": {"category": "BMS", "semantic": "低电量提醒（非保护）", "level": "WARNING",  "level_value": 1,
              "module_id": "driver_rs485_dev", "trigger": "SOC ∈ [5%, 20%)",        "protection": False},
     "1002": {"category": "BMS", "semantic": "过温保护",             "level": "CRITICAL", "level_value": 2,
@@ -46,6 +46,19 @@ ALARM_CODES: dict[str, dict] = {
              "module_id": "driver_rs485_dev", "trigger": "|current| ∈ [30A, 100A)", "protection": True},
     "1007": {"category": "BMS", "semantic": "短路保护",             "level": "CRITICAL", "level_value": 2,
              "module_id": "driver_rs485_dev", "trigger": "|current| ≥ 100A",        "protection": True},
+    # --- BMS 字符串码（RK 车端升级后使用，旧硬件仍发数字） ---
+    "BMS_VOLT_CELL_UVP": {"category": "BMS", "semantic": "单体电芯欠压保护", "level": "CRITICAL", "level_value": 2,
+             "module_id": "driver_rs485_dev", "trigger": "单体 cell voltage < 保护阈值", "protection": True},
+    "BMS_VOLT_CELL_OVP": {"category": "BMS", "semantic": "单体电芯过压保护", "level": "CRITICAL", "level_value": 2,
+             "module_id": "driver_rs485_dev", "trigger": "单体 cell voltage > 保护阈值", "protection": True},
+    "BMS_SYS_CHARGE_FET_FAULT": {"category": "BMS", "semantic": "充电 MOS 管故障", "level": "CRITICAL", "level_value": 2,
+             "module_id": "driver_rs485_dev", "trigger": "charge FET / MOS fault", "protection": True},
+    "BMS_SYS_DISCHG_FET_FAULT": {"category": "BMS", "semantic": "放电 MOS 管故障", "level": "CRITICAL", "level_value": 2,
+             "module_id": "driver_rs485_dev", "trigger": "discharge FET / MOS fault", "protection": True},
+    "BMS_SYS_LED_ALARM": {"category": "BMS", "semantic": "BMS 指示灯告警（需硬件联调确认具体语义）", "level": "INFO", "level_value": 0,
+             "module_id": "driver_rs485_dev", "trigger": "LED indicator alarm", "protection": False},
+    "BMS_SYS_LOW_SOC": {"category": "BMS", "semantic": "低电量告警（SOC 低于工作阈值）", "level": "WARNING", "level_value": 1,
+             "module_id": "driver_rs485_dev", "trigger": "SOC≤10% ACTIVE / SOC≥12% CLEARED（迟滞 2%）", "protection": False},
     # --- 2xxx — 底盘/传感器类 ---
     "2001": {"category": "CHASSIS", "semantic": "超声波障碍物告警", "level": "WARNING",  "level_value": 1,
              "module_id": "driver_ultrasonic_dev", "trigger": "超声波检测到障碍物", "protection": False},
@@ -74,9 +87,14 @@ def get_alarm_def(code) -> Optional[dict]:
 
 
 def list_alarm_codes() -> list[dict]:
-    """供 UI 下拉展示：按 code 数值升序."""
+    """供 UI 下拉展示：按 code 排序（数字码升序，字符串码按字典序接在后面）."""
+    def _sort_key(c):
+        try:
+            return (0, int(c), "")   # 数字码优先
+        except ValueError:
+            return (1, 0, c)          # 字符串码其次
     out = []
-    for code in sorted(ALARM_CODES, key=lambda c: int(c)):
+    for code in sorted(ALARM_CODES, key=_sort_key):
         d = ALARM_CODES[code]
         out.append({"code": code, **d})
     return out
