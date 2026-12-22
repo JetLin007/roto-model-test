@@ -20,6 +20,7 @@ from pylon_bms.bms_module import (
 def build_analog_info(
     *,
     dataflag: int = 0x00,
+    header_extra: int = 0x01,     # 真实固件有 1 字节 extra；协议文档为 0
     soc_raw: int = 8000,          # SOC 80.00%  (uint16 BE /100)
     voltage_raw: int = 4800,      # 总电压 48.00V (uint16 BE /100)
     m: int = 3,                   # 电池数量
@@ -42,69 +43,48 @@ def build_analog_info(
     alarm_state: int = 0,
     fet_state: int = 0,
 ) -> bytes:
-    """构造 PYLON 协议正确布局的 0x42 DATAINFO 二进制.
+    """构造 PYLON 协议布局的 0x42 DATAINFO 二进制.
 
-    布局:
-        0    DATAFLAG        uint8
-        1    SOC             uint16 BE /100
-        3    总电压          uint16 BE /100
-        5    m               uint8
-        6    单体电压[m]     int16 BE × m /1000
-        6+2m 环境温度        int16 BE /10
-        +2   电池组温度      int16 BE /10
-        +4   PCBA温度        int16 BE /10
-        +6   n               uint8
-        +7   电池温度[n]     int16 BE × n /10
-        +7+2n 电流           int16 BE /100
-        +2   内阻            uint16 BE
-        +4   SOH             uint16 BE
-        +6   p               uint8
-        +7   用户字节         p×2
-        +7+2p 满充容量        uint16 BE /100
-        +2   剩余容量        uint16 BE /100
-        +4   循环次数        uint16 BE
-        +6   电压状态        uint16 BE
-        +8   电流状态        uint16 BE
-        +10  温度状态        uint16 BE
-        +12  报警状态        uint16 BE
-        +14  FET状态         uint16 BE
+    header_extra 控制 DATAFLAG 与 SOC 之间是否有额外 1 字节:
+        协议文档 (header_extra=0):  FLAG(0) + SOC(1-2) + VOLT(3-4) + m(5) + CELLS(6+)
+        真实固件 (header_extra=1):  FLAG(0) + ??(1) + SOC(2-3) + VOLT(4-5) + m(6) + CELLS(7+)
+    真实固件 US3000 在 DATAFLAG 后多 1 字节 (通常是 COMMAND GROUP 回显).
     """
     buf = bytearray()
     buf.append(dataflag)                                       # offset 0
-    buf.extend(struct.pack(">H", soc_raw))                     # 1~2
-    buf.extend(struct.pack(">H", voltage_raw))                 # 3~4
-    buf.append(m)                                              # 5
+    if header_extra:
+        buf.append(header_extra)                               # extra byte
+    buf.extend(struct.pack(">H", soc_raw))                     # SOC
+    buf.extend(struct.pack(">H", voltage_raw))                 # VOLT
+    buf.append(m)                                              # m
 
     cvs = cell_voltages_raw if cell_voltages_raw is not None else [3200, 3210, 3190]
     assert len(cvs) == m, f"cell_voltages_raw count mismatch: expect {m}, got {len(cvs)}"
     for v in cvs:
-        buf.extend(struct.pack(">h", v))                       # 6 ~ 6+2m-1
-
-    base = 6 + 2 * m
-    buf.extend(struct.pack(">h", env_temp_raw))                # +0, +1
-    buf.extend(struct.pack(">h", pack_temp_raw))               # +2, +3
-    buf.extend(struct.pack(">h", pcba_temp_raw))                # +4, +5
-    buf.append(n)                                              # +6
+        buf.extend(struct.pack(">h", v))                       # CELLS × m
 
     ts = cell_temps_raw if cell_temps_raw is not None else [250, 260]
     assert len(ts) == n
+    buf.extend(struct.pack(">h", env_temp_raw))
+    buf.extend(struct.pack(">h", pack_temp_raw))
+    buf.extend(struct.pack(">h", pcba_temp_raw))
+    buf.append(n)
     for t in ts:
-        buf.extend(struct.pack(">h", t))                       # +7..
+        buf.extend(struct.pack(">h", t))
 
-    base = base + 7 + 2 * n
-    buf.extend(struct.pack(">h", current_raw))                 # 电流
-    buf.extend(struct.pack(">H", resistance))                   # 内阻
-    buf.extend(struct.pack(">H", soh))                          # SOH
-    buf.append(p)                                               # 用户数量
-    buf.extend(b"\x00\x00" * p)                                # 用户字节
-    buf.extend(struct.pack(">H", full_cap_raw))                # 满充容量
-    buf.extend(struct.pack(">H", remain_cap_raw))              # 剩余容量
-    buf.extend(struct.pack(">H", cycles))                       # 循环次数
-    buf.extend(struct.pack(">H", voltage_state))                # 电压状态
-    buf.extend(struct.pack(">H", current_state))                # 电流状态
-    buf.extend(struct.pack(">H", temperature_state))            # 温度状态
-    buf.extend(struct.pack(">H", alarm_state))                  # 报警状态
-    buf.extend(struct.pack(">H", fet_state))                    # FET 状态
+    buf.extend(struct.pack(">h", current_raw))
+    buf.extend(struct.pack(">H", resistance))
+    buf.extend(struct.pack(">H", soh))
+    buf.append(p)
+    buf.extend(b"\x00\x00" * p)
+    buf.extend(struct.pack(">H", full_cap_raw))
+    buf.extend(struct.pack(">H", remain_cap_raw))
+    buf.extend(struct.pack(">H", cycles))
+    buf.extend(struct.pack(">H", voltage_state))
+    buf.extend(struct.pack(">H", current_state))
+    buf.extend(struct.pack(">H", temperature_state))
+    buf.extend(struct.pack(">H", alarm_state))
+    buf.extend(struct.pack(">H", fet_state))
 
     return bytes(buf)
 

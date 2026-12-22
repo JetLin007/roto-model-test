@@ -275,7 +275,38 @@ class BmsAnalogData:
 # 解析函数 —— 严格按协议固定 offset
 # ============================================================
 
-def parse_analog_info(info_raw: bytes) -> BmsAnalogData:
+def dump_info_raw(info_raw: bytes, *, context: str = "") -> None:
+    """诊断用：把 INFO 原始字节按协议 offset 表格打印出来。"""
+    print(f"\n🔍 INFO RAW DUMP (len={len(info_raw)}) {context}")
+    print("─" * 72)
+    for i in range(0, len(info_raw), 16):
+        chunk = info_raw[i:i + 16]
+        hex_part = " ".join(f"{b:02X}" for b in chunk)
+        asc_part = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
+        print(f"  {i:4d}: {hex_part:<48s} {asc_part}")
+    print("─" * 72)
+    # 按协议 offset 尝试解释头部
+    if len(info_raw) >= 6:
+        flag = info_raw[0]
+        soc_h = info_raw[1:3]
+        volt_h = info_raw[3:5]
+        m = info_raw[5]
+        print(f"  @0 DATAFLAG = 0x{flag:02X}")
+        print(f"  @1 SOC      raw=0x{soc_h.hex()} = {int.from_bytes(soc_h, 'big')} → "
+              f"假设 /100 = {int.from_bytes(soc_h, 'big') / 100}%")
+        print(f"  @3 总电压   raw=0x{volt_h.hex()} = {int.from_bytes(volt_h, 'big')} → "
+              f"假设 /100 = {int.from_bytes(volt_h, 'big') / 100}V")
+        print(f"  @5 m        = {m}")
+        # 单体数组前几个
+        for i in range(min(4, m)):
+            off = 6 + i * 2
+            if off + 2 <= len(info_raw):
+                v = struct.unpack_from(">h", info_raw, off)[0]
+                print(f"  @{off:3d} cell[{i}] = {v} /1000 = {v / 1000:.3f} V")
+    print()
+
+
+def parse_analog_info(info_raw: bytes, *, debug: bool = False) -> BmsAnalogData:
     """解析 CID2=0x42 定点数遥测响应 DATAINFO.
 
     协议定义的固定布局 (DATAFLAG + DATAI):
@@ -294,33 +325,58 @@ def parse_analog_info(info_raw: bytes) -> BmsAnalogData:
     """
     data = BmsAnalogData()
 
-    if len(info_raw) < 6:
+    if len(info_raw) < 7:
         return data
 
     # ---- 0. DATAFLAG ----
     data.dataflag = info_raw[0]
 
-    # ---- 1. SOC (offset 1, uint16 BE /100) ----
-    data.soc = struct.unpack_from(">H", info_raw, 1)[0] * 0.01
+    # ---- 自动检测 header_extra (0=协议文档 / 1=真实固件) ----
+    # PYLON US3000 在 DATAFLAG 后多 1 字节 (COMMAND GROUP 回显)
+    def _score(hx: int) -> int:
+        soc = struct.unpack_from(">H", info_raw, 1 + hx)[0]
+        volt = struct.unpack_from(">H", info_raw, 3 + hx)[0]
+        m = info_raw[5 + hx]
+        score = 0
+        if 0 < soc < 10000:      # SOC 0~100% 合理
+            score += 10
+        else:
+            score -= 5
+        if 2000 < volt < 15000:  # 总电压 20~150V 合理
+            score += 10
+        else:
+            score -= 5
+        if 1 <= m <= 64:         # 1~64 串
+            score += 10
+        else:
+            score -= 10
+        # 长度匹配
+        if len(info_raw) >= 5 + hx + m * 2 + 20:
+            score += 5
+        return score
 
-    # ---- 2. 总电压 (offset 3, uint16 BE /100) ----
-    data.module_voltage = struct.unpack_from(">H", info_raw, 3)[0] * 0.01
+    hx = 1 if _score(1) >= _score(0) else 0
+    if debug:
+        print(f"  auto header_extra={hx} (0={_score(0)}, 1={_score(1)})")
 
-    # ---- 3. 电池数量 m (offset 5, uint8) ----
-    m = info_raw[5]
+    # ---- 1. SOC ----
+    data.soc = struct.unpack_from(">H", info_raw, 1 + hx)[0] * 0.01
+    # ---- 2. 总电压 ----
+    data.module_voltage = struct.unpack_from(">H", info_raw, 3 + hx)[0] * 0.01
+    # ---- 3. m ----
+    m = info_raw[5 + hx]
     data.cell_count = m
-
-    # ---- 4. 单体电压数组 (offset 6, int16 BE × m, /1000) ----
+    # ---- 4. 单体 ----
+    cell_start = 6 + hx
     for i in range(m):
-        off = 6 + i * 2
+        off = cell_start + i * 2
         if off + 2 > len(info_raw):
             break
-        # 协议定义是 int16 BE（有符号）
-        raw = struct.unpack_from(">h", info_raw, off)[0]
-        data.cell_voltages.append(raw * 0.001)
-
-    # ---- 5. 温度区 (offset 6+2m) ----
-    temp_base = 6 + m * 2
+        data.cell_voltages.append(
+            struct.unpack_from(">h", info_raw, off)[0] * 0.001
+        )
+    # ---- 5. 温度区 ----
+    temp_base = cell_start + m * 2
 
     # 环境温度 (int16 BE /10)
     if temp_base + 2 <= len(info_raw):

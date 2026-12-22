@@ -56,6 +56,11 @@ _PAGE = r"""
     <div style="font-size:12px;">连接: <span id="conn_state" class="warn">连接中…</span></div>
     <div style="font-size:12px;">系统: <span id="sys_state" class="badge">--</span></div>
     <div style="font-size:12px;">电量: <span id="soc">--</span></div>
+    <div style="font-size:12px;">电压: <span id="voltage">--</span></div>
+    <div style="font-size:12px;">电流: <span id="current_a">--</span></div>
+    <div style="font-size:12px;">温度: <span id="batt_temp">--</span></div>
+    <div style="font-size:12px;">健康度: <span id="health">--</span></div>
+    <div style="font-size:12px;">来源: <span id="batt_source">--</span></div>
     <div style="font-size:12px;">位置: <a id="loc_link" href="#" target="_blank" style="color:#22d3ee;text-decoration:none;">--</a></div>
     <div style="font-size:12px; word-break:break-all;">前缀: <code id="topic_prefix" style="color:#38bdf8">--</code></div>
     <div style="font-size:12px; word-break:break-all;">OTA前缀: <code id="ota_prefix" style="color:#a78bfa">--</code></div>
@@ -557,7 +562,24 @@ async function poll() {
 
     if (j.state_report) {
       ss.textContent = j.state_report.system_state || '--';
-      soc.textContent = (j.state_report.battery||{}).soc + '%';
+      const bat = j.state_report.battery || {};
+      soc.textContent = (bat.soc ?? '--') + '%';
+      // temperature 特殊值 -127=未知；health 特殊值 0xFF(255)=未知
+      const tempEl = document.getElementById('batt_temp');
+      const t = bat.temperature;
+      tempEl.textContent = (t === undefined || t === null || t === -127) ? '--' : (Number(t).toFixed(1) + '°C');
+      const vEl = document.getElementById('voltage');
+      const v = bat.voltage;
+      vEl.textContent = (v === undefined || v === null) ? '--' : (Number(v).toFixed(1) + ' V');
+      const cEl = document.getElementById('current_a');
+      const c = bat.current_a;
+      cEl.textContent = (c === undefined || c === null) ? '--' : (Number(c).toFixed(2) + ' A');
+      const hEl = document.getElementById('health');
+      const h = bat.health;
+      hEl.textContent = (h === undefined || h === null || h === 255) ? '--' : (h + '%');
+      const srcEl = document.getElementById('batt_source');
+      const src = bat.source;
+      srcEl.textContent = (src === 0) ? 'BMS' : (src === 1) ? '估算' : (src ?? '--');
       srEl.textContent = JSON.stringify(j.state_report, null, 2);
 
       // 位置信息渲染（来自 state/report.location）

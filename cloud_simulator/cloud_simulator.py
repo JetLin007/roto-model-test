@@ -724,9 +724,20 @@ class CloudSimulator:
         self._log("RX", topic_suffix, parsed)
         sys_state = parsed.get("system_state")
         battery = parsed.get("battery", {})
+        # temperature 特殊值 -127=未知；health 特殊值 255=未知
+        temp = battery.get("temperature")
+        temp_str = "--" if (temp is None or temp == -127) else f"{temp:.1f}°C"
+        v = battery.get("voltage")
+        v_str = "--" if v is None else f"{v:.1f}V"
+        a = battery.get("current_a")
+        a_str = "--" if a is None else f"{a:+.2f}A"
+        h = battery.get("health")
+        h_str = "--" if (h is None or h == 255) else f"{h}%"
+        src = {0: "BMS", 1: "EST"}.get(battery.get("source"), "?")
         logger.info(
             f"← state/report  cart={parsed['cart_id']}  state={sys_state}  "
-            f"battery={battery.get('soc', '?')}%  charging={battery.get('is_charging')}"
+            f"soc={battery.get('soc','?')}%  {v_str} {a_str} {temp_str} "
+            f"health={h_str} src={src} charging={battery.get('is_charging')}"
         )
         if self.on_state_report:
             self.on_state_report(parsed)

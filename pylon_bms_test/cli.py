@@ -98,9 +98,24 @@ def cmd_read_firmware(args) -> None:
 
 
 def cmd_read_analog(args) -> None:
+    from pylon_bms.bms_module import dump_info_raw
     with build_client(args) as client:
         mod = BmsModule(client)
         target = int(args.target, 16) if args.target else 0xFF
+
+        # 诊断模式：先拿原始响应 dump
+        if getattr(args, "dump_info", False):
+            resp = client.get_analog(slave_id=args.slave_id, target=target)
+            # parse_frame 返回的 cid2 在 SM→SU 方向承载 RTN 值
+            rtn = resp.get("cid2", 0) if resp.get("cid2", 0) < 0x10 else 0
+            cid2_cmd = resp.get("cid2", 0)
+            dump_info_raw(resp["info_raw"],
+                          context=f"CID2=0x{cid2_cmd:02X} (RTN低4bit={rtn})")
+            # 然后正常解析输出
+            data = mod.get_analog(slave_id=args.slave_id, target=target)
+            _print_analog(data)
+            return
+
         data = mod.get_analog(slave_id=args.slave_id, target=target)
         if args.json:
             print(json.dumps(data.to_dict(), ensure_ascii=False, indent=2))
@@ -414,6 +429,8 @@ def main() -> None:
                         help="在响应后额外打印原始帧解析详情")
     parser.add_argument("--json", action="store_true",
                         help="以 JSON 格式输出数据命令")
+    parser.add_argument("--dump-info", action="store_true",
+                        help="诊断模式：dump INFO 原始字节 + 协议 offset 解释")
 
     sub = parser.add_subparsers(dest="command", required=True)
 
