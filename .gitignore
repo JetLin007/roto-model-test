@@ -36,3 +36,7 @@ cloud_simulator/ota-packages/*_priv.pem
 cloud_simulator/ota-packages/*.bin
 cloud_simulator/ota-packages/*.hex
 cloud_simulator/firmware/
+
+# 一次性 PDF 提取脚本与产物（硬编码外部项目路径，属临时工具）
+extract_pdf.py
+pdf_extracted.txt
