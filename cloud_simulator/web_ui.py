@@ -85,7 +85,16 @@ _PAGE = r"""
       <option value="">加载中...</option>
     </select>
     <button class="warn" onclick="sendAppOta()">📲 应用层 OTA（真实 manifest）</button>
-    <button onclick="sendCmd('chassis-ota')">🛠️ 底盘 OTA</button>
+    <label style="font-size:11px;color:#94a3b8;">底盘固件版本（扫描 ota-packages/*.bin）：</label>
+    <select id="chassis_fw_select" style="width:100%;padding:5px;margin:2px 0 4px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:12px;" onchange="onChassisFwChange()">
+      <option value="">未发现底盘固件</option>
+    </select>
+    <div id="chassis_fw_meta" style="font-size:11px;color:#64748b;margin:0 0 4px 2px;line-height:1.5;">—</div>
+    <div style="display:flex;gap:4px;margin-bottom:4px;">
+      <input id="chassis_model" value="STM32G474" placeholder="target_model" style="flex:1;padding:5px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:12px;">
+      <input id="chassis_ver" value="" placeholder="版本号(留空自动)" style="flex:1;padding:5px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:4px;font-size:12px;">
+    </div>
+    <button class="warn" onclick="sendChassisOta()">🛠️ 底盘 OTA（真实 .bin，IP 下载）</button>
 
     <h2>模拟异常控制</h2>
     <div style="display:flex;gap:4px;margin-bottom:4px;">
@@ -367,6 +376,38 @@ async function sendAppOta() {
   append('TX', j.topic, j.payload || {});
 }
 
+async function sendChassisOta() {
+  const sel = document.getElementById('chassis_fw_select');
+  const f = sel.value;
+  if (!f) { alert('未发现底盘固件 .bin，请先放入 ota-packages/ 目录'); return; }
+  const model = document.getElementById('chassis_model').value.trim() || 'STM32G474';
+  const ver = document.getElementById('chassis_ver').value.trim();
+  const q = new URLSearchParams({filename: f, model: model});
+  if (ver) q.set('version', ver);
+  const r = await fetch('/api/cmd/chassis-ota?' + q.toString(), {method:'POST'});
+  const j = await r.json();
+  if (j.error) { alert('底盘 OTA 下发失败: ' + j.error); return; }
+  append('TX', j.topic, j.payload || {});
+}
+
+// 底盘固件下拉选中联动：自动填充 target_version + 展示元信息
+let chassisFwList = [];
+function onChassisFwChange() {
+  const sel = document.getElementById('chassis_fw_select');
+  const meta = document.getElementById('chassis_fw_meta');
+  const verInput = document.getElementById('chassis_ver');
+  const fw = chassisFwList.find(x => x.filename === sel.value);
+  if (!fw) {
+    meta.textContent = '—';
+    return;
+  }
+  // 自动填充版本号（用户可覆盖）
+  verInput.value = fw.version;
+  meta.innerHTML =
+    `文件: <code>${fw.filename}</code><br>` +
+    `大小: ${fw.size_mb} MB &nbsp; sha256: <code>${fw.sha256_short}…</code>`;
+}
+
 async function sendVoice() {
   const ta = document.getElementById('voice_text');
   const text = (ta.value || '').trim();
@@ -640,6 +681,29 @@ async function poll() {
       }
       if (cur && otaVersions.some(x => x.version === cur)) otaSel.value = cur;
     }
+    // 底盘固件下拉：每次都刷新选项（避免"数量相等不重建"导致列表不更新）
+    const fwSel = document.getElementById('chassis_fw_select');
+    const fwList = j.chassis_firmwares || [];
+    const prevFw = chassisFwList.length ? fwSel.value : '';
+    chassisFwList = fwList;
+    if (fwList.length) {
+      fwSel.innerHTML = '';
+      for (const f of fwList) {
+        const opt = document.createElement('option');
+        opt.value = f.filename;
+        opt.textContent = `v${f.version}  (${f.size_mb} MB)`;
+        opt.title = `${f.filename}\nsha256: ${f.sha256}`;
+        fwSel.appendChild(opt);
+      }
+      // 保持用户已选；否则默认最新（列表末尾）
+      fwSel.value = prevFw && fwList.some(x => x.filename === prevFw)
+        ? prevFw
+        : fwList[fwList.length - 1].filename;
+      onChassisFwChange();
+    } else {
+      fwSel.innerHTML = '<option value="">⚠ 未发现底盘固件 (.bin/.hex)</option>';
+      document.getElementById('chassis_fw_meta').textContent = '请把 .bin 放入 ota-packages/ 目录';
+    }
     const otaCard = document.getElementById('ota_progress_card');
     const os = j.ota_status;
     if (os) {
@@ -648,9 +712,14 @@ async function poll() {
       const result = os.result ? ` → <span class="${os.result==='success'?'ok':'err'}">${os.result}</span>` : '';
       const ver = os.target_version ? `v${os.target_version}` : '';
       const task = os.ota_task_id || '';
-      otaCard.innerHTML = `<b>任务</b> ${task} &nbsp; <b>目标</b> ${ver}<br><b>阶段</b> <span style="color:#38bdf8">${stage}</span> ${prog}${result}`;
+      const mod = os.target_module || '?';
+      const modColor = mod === 'CHASSIS' ? '#f59e0b' : '#38bdf8';
+      const modLabel = mod === 'CHASSIS' ? '🛠️ 底盘' : '📲 应用';
+      otaCard.innerHTML =
+        `<b>任务</b> ${task} &nbsp; <b>模块</b> <span style="color:${modColor}">${modLabel}</span> ` +
+        `&nbsp; <b>目标</b> ${ver}<br><b>阶段</b> <span style="color:${modColor}">${stage}</span> ${prog}${result}`;
     } else {
-      otaCard.innerHTML = `暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」下发真实 manifest）</span>`;
+      otaCard.innerHTML = `暂无 OTA 任务<span style="color:#64748b;">（点击左侧「应用层 OTA」或「底盘 OTA」下发真实包）</span>`;
     }
 
     // RFID 盘点记录：最新详情（表格化，完整展示所有 EPC，diff 置顶优先查看）
@@ -900,6 +969,7 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             "last_config_ack": sim.get_last_config_ack(),
             "last_ota_ack": sim.get_last_ota_ack(),
             "ota_versions": sim.list_ota_versions(),
+            "chassis_firmwares": sim.list_chassis_firmwares(),
             "ota_status": sim.get_ota_status(),
             "ota_base_url": sim.get_ota_base_url(),
             "active_alarms": sim.get_active_alarms(),
@@ -1028,12 +1098,21 @@ def run_web(sim: CloudSimulator, port: int = 8080,
             return jsonify({"topic": "ota/app/version", "payload": p, "version": version})
 
         if name == "chassis-ota":
-            p = sim.trigger_chassis_ota(
-                f"OTA-CH-{uuid.uuid4().hex[:6].upper()}",
-                "STM32G474", "v1.1.5",
-                "https://ota.example.com/fw.bin",
-                "e5f6g7h8i9j0", "MEQCIF...",
-            )
+            filename = request.args.get("filename", "").strip()
+            if not filename:
+                return jsonify({"error": "缺少 filename 参数（请先在下拉框选择底盘固件）"}), 400
+            target_model = request.args.get("model", "STM32G474").strip() or "STM32G474"
+            target_version = request.args.get("version", "").strip() or None
+            try:
+                p = sim.trigger_chassis_ota_from_firmware(
+                    filename=filename,
+                    target_model=target_model,
+                    target_version=target_version,
+                )
+            except FileNotFoundError as e:
+                return jsonify({"error": str(e)}), 404
+            except Exception as e:
+                return jsonify({"error": str(e)}), 500
             return jsonify({"topic": "ota/chassis/version", "payload": p})
 
         return jsonify({"error": "unknown cmd"}), 404

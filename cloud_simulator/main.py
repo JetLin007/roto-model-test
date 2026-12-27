@@ -4,6 +4,9 @@
 
     # 启动 Web UI（需 flask）
     python -m cloud_simulator.main --web --port 8080
+
+    #使用本地模拟器
+    python -m cloud_simulator.main --web --web-port 8080 --broker 127.0.0.1 --port 1885 --username "" --password ""
 """
 
 from __future__ import annotations
@@ -176,11 +179,16 @@ def run_interactive(sim: CloudSimulator) -> None:
                         logger.error(f"OTA 下发失败: {e}")
 
             elif head == "chassis-ota":
-                sim.trigger_chassis_ota(
-                    "OTA-CH-001", "STM32G474", "v1.1.5",
-                    "https://ota.example.com/fw.bin",
-                    "e5f6g7h8i9j0", "MEQCIF...",
-                )
+                fws = sim.list_chassis_firmwares()
+                if not fws:
+                    logger.error("ota-packages 目录下无底盘固件 (.bin/.hex)")
+                else:
+                    fname = parts[1] if len(parts) > 1 else fws[-1]["filename"]
+                    try:
+                        p = sim.trigger_chassis_ota_from_firmware(fname)
+                        logger.info(f"已下发: {p['firmware_url']}")
+                    except Exception as e:
+                        logger.error(f"底盘 OTA 下发失败: {e}")
 
             elif head == "state":
                 logger.info(f"state/report: {sim.get_state_report()}")

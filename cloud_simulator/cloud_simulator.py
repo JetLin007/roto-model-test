@@ -520,6 +520,47 @@ class CloudSimulator:
         )
         return payload
 
+    # ------------------------------------------------------------------
+    # 底盘 OTA：基于 ota-packages 目录下真实 .bin 固件文件下发
+    # ------------------------------------------------------------------
+
+    def list_chassis_firmwares(self) -> list[dict]:
+        """列出 ota-packages 目录下可用的底盘固件（.bin/.hex，供 UI 下拉）."""
+        try:
+            return ota_packages.list_chassis_firmwares()
+        except Exception:
+            return []
+
+    def trigger_chassis_ota_from_firmware(
+        self,
+        filename: str,
+        target_model: str = "STM32G474",
+        target_version: str | None = None,
+        signature: str | None = None,
+    ) -> dict:
+        """基于 ota-packages 目录中的真实底盘固件下发 ota/chassis/version.
+
+        关键修复：firmware_url 使用 OTA HTTP base_url（IP:8000）拼接，而非占位域名，
+        避免 RK 端 curl "Couldn't resolve host name"。sha256 自动计算自真实文件。
+        """
+        if not self._ota_base_url:
+            raise RuntimeError(
+                "OTA HTTP base_url 未就绪（HTTP 服务器未启动），请检查 --ota-http-port")
+        payload = ota_packages.build_chassis_payload(
+            filename=filename,
+            image_base_url=self._ota_base_url,
+            target_model=target_model,
+            target_version=target_version,
+            signature=signature,
+        )
+        self.client.publish(Topics.OTA_CHASSIS_VER, payload)
+        self._log("TX", Topics.OTA_CHASSIS_VER, payload)
+        logger.info(
+            f"→ 底盘 OTA(firmware) file={filename}  task={payload.get('ota_task_id')}  "
+            f"ver={payload.get('target_version')}  firmware_url={payload.get('firmware_url')}"
+        )
+        return payload
+
     def inject_alarm(
         self,
         code,

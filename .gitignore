@@ -29,5 +29,10 @@ Thumbs.db
 # 私钥绝不入库；manifest 由构建/发布流程生成，不纳入版本控制；
 # 仅公钥 ed25519_pub.pem 纳入版本控制
 cloud_simulator/ota-packages/*.tar.gz
+cloud_simulator/ota-packages/*.tar.zip
 cloud_simulator/ota-packages/manifest*.json
 cloud_simulator/ota-packages/*_priv.pem
+# 底盘固件二进制产物（.bin/.hex），由离线打包脚本生成，不纳入版本控制
+cloud_simulator/ota-packages/*.bin
+cloud_simulator/ota-packages/*.hex
+cloud_simulator/firmware/
