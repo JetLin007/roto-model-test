@@ -32,6 +32,7 @@ ALL_KEYS = [
     ("door_b",     "B门"),
     ("door_c",     "C门"),
     ("door_d",     "D门"),
+    ("parking",    "驻车"),
     ("start",      "START"),
 ]
 COMM_KEYS = [("comm_ok", "通讯状态")]
@@ -84,6 +85,7 @@ def cmd_read_all(ctrl: RemoteCtrl, args) -> None:
         ("B门", keys.door_b),
         ("C门", keys.door_c),
         ("D门", keys.door_d),
+        ("驻车", keys.parking),
         ("START", keys.start),
     ]:
         mark = "●" if value else "○"
@@ -114,7 +116,7 @@ def cmd_watch(ctrl: RemoteCtrl, args) -> None:
         (7, "通讯状态"),
     ]
     w2_bits = [
-        (4, "备用2"), (3, "备用1"), (2, "D门"), (1, "C门"), (0, "B门"),
+        (4, "备用2"), (3, "驻车"), (2, "D门"), (1, "C门"), (0, "B门"),
     ]
     w3_bits = [(1, "START")]
 

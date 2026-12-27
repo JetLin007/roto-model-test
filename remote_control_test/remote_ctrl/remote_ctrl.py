@@ -28,7 +28,7 @@ Word2 位定义:
     bit0: B门
     bit1: C门
     bit2: D门
-    bit3: 备用
+    bit3: 驻车
     bit4: 备用
 
 Word3 位定义:
@@ -71,7 +71,7 @@ class Word2Bit:
     DOOR_B    = 1 << 0    # bit0 B门
     DOOR_C    = 1 << 1    # bit1 C门
     DOOR_D    = 1 << 2    # bit2 D门
-    SPARE_1   = 1 << 3    # bit3 备用
+    PARKING   = 1 << 3    # bit3 驻车
     SPARE_2   = 1 << 4    # bit4 备用
 
 
@@ -98,7 +98,7 @@ class KeyState:
     door_b: bool = False
     door_c: bool = False
     door_d: bool = False
-    spare_1: bool = False
+    parking: bool = False
     spare_2: bool = False
 
     # Word3
@@ -179,7 +179,7 @@ class RemoteCtrl:
         keys.door_b    = bool(word2 & Word2Bit.DOOR_B)
         keys.door_c    = bool(word2 & Word2Bit.DOOR_C)
         keys.door_d    = bool(word2 & Word2Bit.DOOR_D)
-        keys.spare_1   = bool(word2 & Word2Bit.SPARE_1)
+        keys.parking   = bool(word2 & Word2Bit.PARKING)
         keys.spare_2   = bool(word2 & Word2Bit.SPARE_2)
 
         # Word3

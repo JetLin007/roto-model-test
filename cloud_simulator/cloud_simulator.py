@@ -282,6 +282,80 @@ class CloudSimulator:
         self._control_session = None
         return payload
 
+    # --- 底盘运动控制（cmd/motion 速度帧 + cmd/device 急停/驻车）---
+
+    def drive_direction(self, direction: str, speed: float = 0.5) -> dict:
+        """单步速度帧（前进/后退/左转/右转），需先 enter_remote.
+
+        direction: FORWARD / BACKWARD / LEFT / RIGHT / STOP
+        speed:     linear_x 绝对值（m/s），左转/右转时作为 angular_z
+        """
+        if not self._control_session:
+            raise RuntimeError("请先点击「启动远控」建立会话")
+        lin, ang = 0.0, 0.0
+        if direction == "FORWARD":
+            lin = speed
+        elif direction == "BACKWARD":
+            lin = -speed
+        elif direction == "LEFT":
+            ang = speed
+        elif direction == "RIGHT":
+            ang = -speed
+        elif direction == "STOP":
+            lin, ang = 0.0, 0.0
+        return self.drive_step(linear_x=lin, angular_z=ang, enable=True)
+
+    def estop(self) -> dict:
+        """急停：cmd/device command=STOP target=CHASSIS，立即停车并退出远控."""
+        payload = msg.make_device_control(
+            "CHASSIS", "CHASSIS-01", "STOP",
+            params={"reason": "ESTOP"},
+        )
+        self.client.publish(Topics.CMD_DEVICE, payload)
+        self._log("TX", Topics.CMD_DEVICE, payload)
+        self._record_device_cmd(payload)
+        # 急停后强制退出远控会话
+        if self._control_session:
+            try:
+                self.exit_remote()
+            except RuntimeError:
+                pass
+        return payload
+
+    def set_parking(self, enable: bool) -> dict:
+        """驻车：cmd/device command=STOP 或自定义 PARKING_BRAKE，target=CHASSIS."""
+        command = "PARKING_BRAKE" if enable else "PARKING_RELEASE"
+        payload = msg.make_device_control(
+            "CHASSIS", "CHASSIS-01", command,
+            params={"enable": enable},
+        )
+        self.client.publish(Topics.CMD_DEVICE, payload)
+        self._log("TX", Topics.CMD_DEVICE, payload)
+        self._record_device_cmd(payload)
+        return payload
+
+    # --- 远程开门（A/B/C/D 四个柜体）---
+    # 协议约定 FORCE_UNLOCK + target/module_id 定位柜体；
+    # 实际柜体编号由车端 catalog 映射，这里按惯例 A=饮料柜 B=文创柜 C=冰柜 D=咖啡机柜
+
+    DOOR_MAP = {
+        "A": ("DRINK_FRIDGE", "FRIDGE-01"),
+        "B": ("MERCHANDISE_CABINET", "MERCH-01"),
+        "C": ("ICE_CREAM_CABINET", "ICE-01"),
+        "D": ("COFFEE_MACHINE", "COFFEE-01"),
+    }
+
+    def open_door(self, door: str) -> dict:
+        """远程开启指定车门（A/B/C/D）.
+
+        door: A / B / C / D
+        """
+        key = door.upper()
+        if key not in self.DOOR_MAP:
+            raise ValueError(f"未知车门: {door}（仅支持 A/B/C/D）")
+        target, module_id = self.DOOR_MAP[key]
+        return self.force_unlock(target, module_id)
+
     # --- 远程设备 ---
 
     def set_temperature(

@@ -97,7 +97,7 @@ def make_motion(
     linear_x: float,
     angular_z: float,
     enable: bool = True,
-    expire_ms: int = 300,
+    expire_ms: int = 1500,
 ) -> dict:
     ts = _ts()
     return {

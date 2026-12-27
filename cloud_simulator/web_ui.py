@@ -46,6 +46,24 @@ _PAGE = r"""
   .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
   .ok { color:#22c55e } .warn { color:#f59e0b } .err { color:#ef4444 } .mq { color:#38bdf8 }
   .badge { background:#334155; padding:1px 7px; border-radius:10px; font-size:11px; }
+  /* 行驶中按钮高亮（按住连发时） */
+  button.drive-active {
+    background:#f59e0b !important;
+    color:#0f172a !important;
+    box-shadow:0 0 0 3px rgba(245,158,11,0.35);
+    transform:scale(0.96);
+  }
+  /* 驻车状态高亮（toggle 模式） */
+  button.parking-on-active {
+    background:#22c55e !important;
+    color:#0f172a !important;
+    box-shadow:0 0 0 3px rgba(34,197,94,0.35);
+  }
+  button.parking-off-active {
+    background:#94a3b8 !important;
+    color:#0f172a !important;
+    box-shadow:0 0 0 3px rgba(148,163,184,0.35);
+  }
 </style>
 </head>
 <body>
@@ -72,10 +90,38 @@ _PAGE = r"""
     <button class="danger" onclick="sendCmd('cancel')" style="width:100%;margin-top:4px;">❌ 取消 TASK-001</button>
     <button onclick="sendCmd('query')" style="width:100%;">🔍 查询 TASK-001</button>
 
-    <h2>远控与设备</h2>
-    <button class="warn" onclick="sendCmd('drive')">🚗 远控直行 3s</button>
+    <h2>底盘运动控制</h2>
+    <div style="display:flex;gap:4px;margin-bottom:4px;">
+      <button id="remote_start_btn" class="warn" onclick="sendCmd('remote-start')" style="flex:1;">🟢 启动远控</button>
+      <button class="danger" onclick="sendCmd('estop')" style="flex:1;">🛑 急停</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:4px;">
+      <button id="btn_LEFT"     onmousedown="driveStart('LEFT',event)"     onmouseup="driveStop()" onmouseleave="driveStop()" style="padding:10px;font-size:14px;">↶ 左转</button>
+      <button id="btn_FORWARD"  onmousedown="driveStart('FORWARD',event)"  onmouseup="driveStop()" onmouseleave="driveStop()" style="padding:10px;font-size:14px;">⬆ 前进</button>
+      <button id="btn_RIGHT"    onmousedown="driveStart('RIGHT',event)"    onmouseup="driveStop()" onmouseleave="driveStop()" style="padding:10px;font-size:14px;">↷ 右转</button>
+      <button id="btn_STOP"     onclick="driveStop(true)"                  style="padding:10px;font-size:14px;">⏸ 停止</button>
+      <button id="btn_BACKWARD" onmousedown="driveStart('BACKWARD',event)" onmouseup="driveStop()" onmouseleave="driveStop()" style="padding:10px;font-size:14px;">⬇ 后退</button>
+      <button onclick="sendCmd('remote-exit')" style="padding:10px;font-size:14px;">🔚 退出</button>
+    </div>
+    <div style="display:flex;gap:4px;margin-bottom:4px;">
+      <button id="btn_parking_on"  onclick="setParking(true)"  style="flex:1;">🅿️ 驻车</button>
+      <button id="btn_parking_off" onclick="setParking(false)" style="flex:1;">🆓 解除驻车</button>
+    </div>
+    <div id="drive_state" style="font-size:11px;color:#64748b;margin:2px 0 6px 2px;">远控会话：<span id="session_state">未建立</span></div>
+
+    <h2>远程开门</h2>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:4px;">
+      <button class="warn" onclick="openDoor('A')" style="padding:8px;font-size:12px;">🚪 A</button>
+      <button class="warn" onclick="openDoor('B')" style="padding:8px;font-size:12px;">🚪 B</button>
+      <button class="warn" onclick="openDoor('C')" style="padding:8px;font-size:12px;">🚪 C</button>
+      <button class="warn" onclick="openDoor('D')" style="padding:8px;font-size:12px;">🚪 D</button>
+    </div>
+    <div style="font-size:11px;color:#64748b;margin:0 0 6px 2px;line-height:1.5;">
+      A=饮料柜 B=文创柜 C=冰柜 D=咖啡机柜
+    </div>
+
+    <h2>设备维护</h2>
     <button onclick="sendCmd('set-temp')">🌡️ 冰箱设 4.5℃</button>
-    <button class="warn" onclick="sendCmd('force-unlock')">🔓 强制开 B柜</button>
     <button onclick="sendCmd('stop')">⏹ 停止咖啡机</button>
 
     <h2>配置与升级</h2>
@@ -355,6 +401,74 @@ async function sendCmd(cmd) {
   const r = await fetch('/api/cmd/' + cmd, {method:'POST'});
   const j = await r.json();
   if (j.topic) append('TX', j.topic, j.payload || {});
+}
+
+// 远控运动控制：按住 10Hz 连续下发速度帧，松开立即发 STOP
+let _driveTimer = null;
+let _driveDir = null;
+
+async function _driveOnce(direction) {
+  const r = await fetch('/api/cmd/drive-step', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({direction: direction})
+  });
+  const j = await r.json();
+  if (j.topic) append('TX', j.topic, j.payload || {});
+  if (j.error) { driveStop(true); alert(j.error); }
+}
+
+function driveStart(direction, evt) {
+  if (evt) evt.preventDefault();
+  if (_driveTimer) return;  // 已在连发中
+  _driveDir = direction;
+  // 立即发第一帧（无延迟）
+  _driveOnce(direction);
+  // 10Hz 连续下发（每 100ms 一帧）
+  _driveTimer = setInterval(() => _driveOnce(direction), 100);
+  // 按钮高亮反馈
+  const btn = document.getElementById('btn_' + direction);
+  if (btn) btn.classList.add('drive-active');
+}
+
+function driveStop(sendStopFrame) {
+  if (_driveTimer) { clearInterval(_driveTimer); _driveTimer = null; }
+  // 清除所有高亮
+  ['FORWARD','BACKWARD','LEFT','RIGHT'].forEach(d => {
+    const b = document.getElementById('btn_' + d);
+    if (b) b.classList.remove('drive-active');
+  });
+  // 松开/点停止按钮时，发一帧零速度
+  if (sendStopFrame !== false && _driveDir) {
+    _driveOnce('STOP');
+  }
+  _driveDir = null;
+}
+
+// 驻车 toggle：点哪个亮哪个，互斥
+async function setParking(enable) {
+  const cmd = enable ? 'parking-on' : 'parking-off';
+  const r = await fetch('/api/cmd/' + cmd, {method:'POST'});
+  const j = await r.json();
+  if (j.topic) append('TX', j.topic, j.payload || {});
+  // 按钮高亮互斥
+  const onBtn  = document.getElementById('btn_parking_on');
+  const offBtn = document.getElementById('btn_parking_off');
+  onBtn.classList.remove('parking-on-active');
+  offBtn.classList.remove('parking-off-active');
+  if (enable) onBtn.classList.add('parking-on-active');
+  else        offBtn.classList.add('parking-off-active');
+}
+
+async function openDoor(door) {
+  const r = await fetch('/api/cmd/open-door', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({door: door})
+  });
+  const j = await r.json();
+  if (j.topic) append('TX', j.topic, j.payload || {});
+  if (j.error) alert(j.error);
 }
 
 async function simOn() {
@@ -658,6 +772,12 @@ async function poll() {
     const re = document.getElementById('remote_state');
     re.textContent = rs.active ? `ACTIVE ${rs.session_id||''}` : (rs.last_cmd || '空闲');
     re.style.color = rs.active ? '#22c55e' : '#94a3b8';
+    // 同步底盘运动控制面板的会话状态
+    const ss = document.getElementById('session_state');
+    if (ss) {
+      ss.textContent = rs.active ? `已建立 (${rs.session_id||''})` : '未建立';
+      ss.style.color = rs.active ? '#22c55e' : '#94a3b8';
+    }
 
     const db = document.getElementById('device_body');
     db.innerHTML = (j.device_log || []).slice().reverse().map(d => {
@@ -1021,6 +1141,49 @@ def run_web(sim: CloudSimulator, port: int = 8080,
 
             threading.Thread(target=_drive, daemon=True).start()
             return jsonify({"topic": "cmd/device", "payload": {"note": "enter_remote 已发出"}})
+
+        # --- 底盘运动控制（新增）---
+
+        if name == "remote-start":
+            p = sim.enter_remote()
+            return jsonify({"topic": "cmd/device", "payload": p})
+
+        if name == "remote-exit":
+            try:
+                p = sim.exit_remote()
+                return jsonify({"topic": "cmd/device", "payload": p})
+            except RuntimeError as e:
+                return jsonify({"error": str(e)}), 400
+
+        if name == "estop":
+            p = sim.estop()
+            return jsonify({"topic": "cmd/device", "payload": p})
+
+        if name == "parking-on":
+            p = sim.set_parking(True)
+            return jsonify({"topic": "cmd/device", "payload": p})
+
+        if name == "parking-off":
+            p = sim.set_parking(False)
+            return jsonify({"topic": "cmd/device", "payload": p})
+
+        if name == "drive-step":
+            data = request.get_json(silent=True) or {}
+            direction = data.get("direction", "STOP")
+            try:
+                p = sim.drive_direction(direction)
+                return jsonify({"topic": "cmd/motion", "payload": p})
+            except RuntimeError as e:
+                return jsonify({"error": str(e)}), 400
+
+        if name == "open-door":
+            data = request.get_json(silent=True) or {}
+            door = data.get("door", "A")
+            try:
+                p = sim.open_door(door)
+                return jsonify({"topic": "cmd/device", "payload": p})
+            except (ValueError, RuntimeError) as e:
+                return jsonify({"error": str(e)}), 400
 
         if name == "set-temp":
             p = sim.set_temperature("DRINK_FRIDGE", "FRIDGE-01", 4.5)
