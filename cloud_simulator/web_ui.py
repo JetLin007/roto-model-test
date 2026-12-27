@@ -221,6 +221,13 @@ _PAGE = r"""
     <div style="background:#0b1220;border:1px solid #334155;border-radius:6px;padding:10px 12px;font-size:12px;">
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap;">
         <button onclick="voiceQuery()" style="padding:4px 12px;">🔄 刷新（QUERY）</button>
+        <button onclick="voicePlayLoop()" id="voice_play_loop_btn" style="padding:4px 12px;">🔁 循环播放一遍</button>
+        <select id="voice_play_device" style="padding:3px 6px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;font-size:11px;" title="循环播放目标设备">
+          <option value="all">两路都播</option>
+          <option value="0">dev0</option>
+          <option value="1">dev1</option>
+        </select>
+        <span id="voice_play_progress" style="color:#f59e0b;font-size:11px;display:none;"></span>
         <span id="voice_ack_status" style="color:#64748b;font-size:11px;">未操作</span>
         <span style="margin-left:auto;color:#64748b;font-size:11px;">车端上报后自动刷新 · 表格内直接编辑 text / 勾选 enabled</span>
       </div>
@@ -542,7 +549,7 @@ async function sendVoice() {
   });
   const j = await r.json();
   if (j.error) { alert('语音下发失败: ' + j.error); return; }
-  append('TX', j.topic, j.payload || {});
+  // 后端 send_voice 已 _log，poll 会自动推上来，不重复 append
   ta.value = '';
 }
 
@@ -651,6 +658,7 @@ function renderVoiceLibrary(j) {
   }
   const lib = j.voice_library;
   if (!lib) return;
+  _voiceLibCache = { items: lib.items || [] };
   const devBox = document.getElementById('voice_devices');
   if (devBox) {
     const devs = lib.devices || [];
@@ -689,6 +697,73 @@ function renderVoiceLibrary(j) {
       }).join('');
     }
   }
+}
+
+// 缓存当前语音库（poll 时由 renderVoiceLibrary 更新，供循环播读取）
+let _voiceLibCache = { items: [] };
+
+// 循环播放一遍：取 enabled=true 的条目，按 sort_order 排序，逐条下发 cmd/voice
+async function voicePlayLoop() {
+  const btn = document.getElementById('voice_play_loop_btn');
+  const prog = document.getElementById('voice_play_progress');
+  const devSel = document.getElementById('voice_play_device');
+  const devMode = devSel ? devSel.value : 'all';  // 'all' / '0' / '1'
+
+  const allItems = (_voiceLibCache.items || []).filter(it => it.enabled !== false);
+  // 按下拉选择过滤：all=不过滤；0/1=只播对应设备的条目
+  let items = devMode === 'all'
+    ? allItems
+    : allItems.filter(it => (it.device_index ?? 0) === parseInt(devMode, 10));
+  if (!items.length) {
+    alert(`语音库 dev${devMode === 'all' ? '0/1' : devMode} 暂无 enabled 条目，请先「刷新（QUERY）」拉取`);
+    return;
+  }
+  items.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
+  // 预估算每条间隔并显示总时长，让用户清楚整轮要多久
+  const _estMs = (t) => Math.max(3000, Math.min(15000, (t || '').length / 3.5 * 1000 + 2500));
+  const total = items.length;
+  const totalMs = items.reduce((s, it) => s + _estMs(it.text), 0);
+  prog.style.display = 'inline';
+  prog.textContent = `即将播放 ${total} 条，预计 ${(totalMs / 1000).toFixed(0)} 秒…`;
+
+  btn.disabled = true;
+  let okCount = 0;
+  for (let i = 0; i < total; i++) {
+    const it = items[i];
+    prog.textContent = `播放中 ${i + 1}/${total}：${(it.text || '').slice(0, 14)}…`;
+
+    const body = { text: it.text };
+    if (it.speaker !== null && it.speaker !== undefined && it.speaker !== 0) body.speaker = it.speaker;
+    if (it.volume !== null && it.volume !== undefined && it.volume !== 0) body.volume = it.volume;
+    // 两路都播时用条目自带的 device_index；指定单路时强制覆盖为所选设备
+    body.device_index = devMode === 'all' ? (it.device_index ?? 0) : parseInt(devMode, 10);
+    try {
+      const r = await fetch('/api/cmd/voice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const j = await r.json();
+      if (j.error) {
+        append('TX', 'cmd/voice', { text: it.text, error: j.error });
+        prog.textContent = `第 ${i + 1} 条下发失败: ${j.error}`;
+      } else {
+        // 后端 send_voice 已 _log 该 TX，poll 会自动推上来，这里不重复 append
+        okCount++;
+      }
+    } catch (e) {
+      prog.textContent = `第 ${i + 1} 条异常: ${e}`;
+    }
+    // 按文本长度估算播报时长（公共广播约 3.5 字/秒），加 2.5s 缓冲；下限 3s、上限 15s
+    const playMs = _estMs(it.text);
+    if (i < total - 1) {
+      prog.textContent = `播放中 ${i + 1}/${total}：${(it.text || '').slice(0, 14)}… (${(playMs / 1000).toFixed(1)}s)`;
+      await new Promise(res => setTimeout(res, playMs));
+    }
+  }
+  prog.textContent = `播放完成 ${okCount}/${total} 条 (dev${devMode === 'all' ? '0/1' : devMode})`;
+  btn.disabled = false;
 }
 
 async function poll() {
