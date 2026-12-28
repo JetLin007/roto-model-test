@@ -848,10 +848,10 @@ async function poll() {
     re.textContent = rs.active ? `ACTIVE ${rs.session_id||''}` : (rs.last_cmd || '空闲');
     re.style.color = rs.active ? '#22c55e' : '#94a3b8';
     // 同步底盘运动控制面板的会话状态
-    const ss = document.getElementById('session_state');
-    if (ss) {
-      ss.textContent = rs.active ? `已建立 (${rs.session_id||''})` : '未建立';
-      ss.style.color = rs.active ? '#22c55e' : '#94a3b8';
+    const sessState = document.getElementById('session_state');
+    if (sessState) {
+      sessState.textContent = rs.active ? `已建立 (${rs.session_id||''})` : '未建立';
+      sessState.style.color = rs.active ? '#22c55e' : '#94a3b8';
     }
 
     const db = document.getElementById('device_body');

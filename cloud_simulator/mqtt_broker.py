@@ -410,17 +410,28 @@ class MqttBroker:
         if proto_level == 5:
             client_props, offset = decode_props(payload, offset)
         
-        # --------------------------------------------------------
-        # --- 关键修复: username + password ---
-        # 必须在 client_id 之前读取, 否则 offset 全部错位!
+        # MQTT CONNECT payload 标准顺序:
+        #   client_id → will(props+topic+payload) → username → password
+        # 之前误把 username/password 放到 client_id 之前, 且完全不读 will,
+        # 导致 v5+will 客户端 (cloud_simulator) offset 错位、残留字节
+        # 被当成下一帧解码 → UnicodeDecodeError 连接被杀.
+        client_id, offset = decode_utf8_string(payload, offset)
+
+        # will message: 必须在 username 之前完整消费, 否则残留字节污染下一次 recv
+        will_topic = None
+        if connect_flags & 0x04:                       # Will Flag
+            if proto_level == 5:
+                _, offset = decode_props(payload, offset)   # Will Properties
+            will_topic, offset = decode_utf8_string(payload, offset)
+            will_len = struct.unpack_from('!H', payload, offset)[0]
+            offset += 2 + will_len                     # Will Payload (binary)
+
         username = None
         password = None
         if has_username:
             username, offset = decode_utf8_string(payload, offset)
         if has_password:
             password, offset = decode_utf8_string(payload, offset)
-
-        client_id, offset = decode_utf8_string(payload, offset)
 
         log.info(f"CONNECT: client_id={client_id}, proto={proto_level}, keepalive={keepalive}s"
                 f" auth={'yes' if username else 'no'}")
